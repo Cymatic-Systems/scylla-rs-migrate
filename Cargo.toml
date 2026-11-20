@@ -1,0 +1,24 @@
+[workspace]
+members = [".", "crates/eachmodule"]
+resolver = "2"
+
+[package]
+name = "scylla-rs-migrate"
+version = "0.1.0"
+edition = "2021"
+description = "Schema migration library for ScyllaDB and Apache Cassandra using Rust migration scripts"
+license = "MIT OR Apache-2.0"
+keywords = ["scylladb", "cassandra", "migration", "cql", "database"]
+categories = ["database"]
+
+[dependencies]
+eachmodule = { path = "crates/eachmodule" }
+scylla = "=0.11.1"
+# Pin to avoid transitive hashbrown >=0.17 (requires Rust/Cargo 1.85+)
+indexmap = "=2.6.0"
+sha2 = "=0.10.8"
+uuid = { version = "=1.11.0", features = ["v4"] }
+serde = { version = "=1.0.210", features = ["derive"] }
+serde_json = "=1.0.132"
+thiserror = "=1.0.65"
+log = "=0.4.22"

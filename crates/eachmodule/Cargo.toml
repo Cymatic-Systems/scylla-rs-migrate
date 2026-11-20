@@ -1,0 +1,13 @@
+[package]
+name = "eachmodule"
+version = "0.1.0"
+edition = "2021"
+description = "Proc-macro to generate code for every .rs file in a directory at compile time"
+license = "MIT OR Apache-2.0"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0"
+syn = "2.0"
