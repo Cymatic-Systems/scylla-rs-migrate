@@ -1,67 +1,61 @@
 use crate::metadata;
 use crate::metadata::migration_errors::MigrationError;
+use crate::metadata::METADATA_KEYSPACE;
 use crate::scylla_session_wrapper::Session;
 use scylla::statement::Consistency::Quorum;
 
 pub async fn execute(session: &Session, keyspace: &str) -> Result<(), MigrationError> {
-    // TODO: allow using different replication factor to benefit from cassandra's decentralization
-
-    // keyspace name cannot be bound, otherwise this error happens:
-    // "Bind variables cannot be used for keyspace names"
-    let prepared_keyspace_creation = session
-        .prepare(
-            "CREATE KEYSPACE IF NOT EXISTS ? WITH replication = {
-                'class': 'SimpleStrategy',
-                'replication_factor' : 1
-            };"
-            .replace('?', keyspace),
-        )
-        .await?;
-    session.execute(&prepared_keyspace_creation, ()).await?;
+    create_keyspace(session, keyspace).await?;
+    create_keyspace(session, METADATA_KEYSPACE).await?;
 
     session.use_keyspace(keyspace, false).await?;
 
-    let prepared_create_migrations_table = session
-        .prepare(
-            "CREATE TABLE IF NOT EXISTS migrations
-            (
-                name                text,
-                primary key ( name )
-            );",
-        )
+    let create_migrations = session
+        .prepare(format!(
+            "CREATE TABLE IF NOT EXISTS {METADATA_KEYSPACE}.migrations (
+                name text,
+                PRIMARY KEY (name)
+            );"
+        ))
         .await?;
-    session
-        .execute(&prepared_create_migrations_table, ())
-        .await?;
+    session.execute(&create_migrations, ()).await?;
 
-    let prepared_create_metadata_table = session
-        .prepare(
-            "CREATE TABLE IF NOT EXISTS migrations_metadata
-            (
-                id                  int,
-                schema_version      uuid,
-                locked_by           uuid,
-                primary key ( id )
-            );",
-        )
+    let create_metadata = session
+        .prepare(format!(
+            "CREATE TABLE IF NOT EXISTS {METADATA_KEYSPACE}.migrations_metadata (
+                id            int,
+                schema_version uuid,
+                locked_by     uuid,
+                PRIMARY KEY (id)
+            );"
+        ))
         .await?;
-    session.execute(&prepared_create_metadata_table, ()).await?;
+    session.execute(&create_metadata, ()).await?;
 
-    // should only be executed once
-    let mut prepared_add_migration_metadata = session
-        .prepare(
-            "INSERT INTO migrations_metadata (id, schema_version)
-             VALUES (?, ?)
-             IF NOT EXISTS;",
-        )
+    let mut seed_metadata = session
+        .prepare(format!(
+            "INSERT INTO {METADATA_KEYSPACE}.migrations_metadata (id, schema_version)
+             VALUES (?, ?) IF NOT EXISTS;"
+        ))
         .await?;
-
-    prepared_add_migration_metadata.set_consistency(Quorum);
+    seed_metadata.set_consistency(Quorum);
 
     let schema_version = metadata::common::compute_current_schema_uuid(session, keyspace).await?;
-    session
-        .execute(&prepared_add_migration_metadata, (0, schema_version))
-        .await?;
+    session.execute(&seed_metadata, (0, schema_version)).await?;
 
+    Ok(())
+}
+
+async fn create_keyspace(session: &Session, name: &str) -> Result<(), MigrationError> {
+    // Keyspace names cannot be bound as query parameters
+    let stmt = session
+        .prepare(format!(
+            "CREATE KEYSPACE IF NOT EXISTS {name} WITH replication = {{
+                'class': 'SimpleStrategy',
+                'replication_factor': 1
+            }};"
+        ))
+        .await?;
+    session.execute(&stmt, ()).await?;
     Ok(())
 }

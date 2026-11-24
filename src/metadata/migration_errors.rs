@@ -1,5 +1,5 @@
 use scylla::cql_to_rust::FromRowError;
-use scylla::transport::errors::QueryError;
+use scylla::transport::errors::{NewSessionError, QueryError};
 use scylla::transport::query_result::{
     MaybeFirstRowTypedError, RowsExpectedError, RowsNotExpectedError,
 };
@@ -9,6 +9,9 @@ use thiserror::Error;
 pub enum MigrationError {
     #[error(transparent)]
     QueryError(#[from] QueryError),
+
+    #[error(transparent)]
+    NewSessionError(#[from] NewSessionError),
 
     #[error(transparent)]
     FromRowError(#[from] FromRowError),
@@ -33,9 +36,6 @@ pub enum MigrationError {
 
     #[error("Error verifying schema: Unable to find keyspace")]
     KeyspaceNotFound,
-
-    #[error("Error verifying schema: Fetching schema was disabled in SessionConfig")]
-    UnableToGetSchema,
 
     #[error("Error serializing schema: {0}")]
     UnableToSerializeSchema(serde_json::Error),
