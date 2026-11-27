@@ -1,29 +1,34 @@
-use scylla::cql_to_rust::FromRowError;
-use scylla::transport::errors::{NewSessionError, QueryError};
-use scylla::transport::query_result::{
-    MaybeFirstRowTypedError, RowsExpectedError, RowsNotExpectedError,
+use scylla::errors::{
+    ExecutionError, IntoRowsResultError, MaybeFirstRowError, MetadataError, NewSessionError,
+    PrepareError, RowsError, UseKeyspaceError,
 };
 use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum MigrationError {
     #[error(transparent)]
-    QueryError(#[from] QueryError),
+    QueryError(#[from] ExecutionError),
+
+    #[error(transparent)]
+    PrepareError(#[from] PrepareError),
 
     #[error(transparent)]
     NewSessionError(#[from] NewSessionError),
 
     #[error(transparent)]
-    FromRowError(#[from] FromRowError),
+    UseKeyspaceError(#[from] UseKeyspaceError),
 
     #[error(transparent)]
-    RowsExpectedError(#[from] RowsExpectedError),
+    MetadataError(#[from] MetadataError),
 
     #[error(transparent)]
-    RowsNotExpectedError(#[from] RowsNotExpectedError),
+    IntoRowsResultError(#[from] IntoRowsResultError),
 
     #[error(transparent)]
-    MaybeFirstRowTypedError(#[from] MaybeFirstRowTypedError),
+    RowsError(#[from] RowsError),
+
+    #[error(transparent)]
+    MaybeFirstRowError(#[from] MaybeFirstRowError),
 
     #[error("Error migrating: Schema does not match the expected value")]
     SchemaMismatch,

@@ -1,33 +1,38 @@
 use std::ops::{Deref, DerefMut};
 
-use scylla::batch::Batch;
-use scylla::prepared_statement::PreparedStatement;
+use scylla::client::session::Session as InnerSession;
+use scylla::errors::ExecutionError;
+use scylla::response::query_result::QueryResult;
 use scylla::serialize::batch::BatchValues;
 use scylla::serialize::row::SerializeRow;
-use scylla::transport::errors::QueryError;
-use scylla::{Bytes, QueryResult};
+use scylla::statement::batch::Batch;
+use scylla::statement::prepared::PreparedStatement;
 
-/// Wrapper for Scylla's [`scylla::Session`] struct, adds extra logging to the execution of queries
+/// Wrapper for Scylla's [`scylla::client::session::Session`] struct, adds extra logging to the execution of queries
 pub struct Session {
-    inner: scylla::Session,
+    inner: InnerSession,
 }
 
 impl Session {
-    pub fn new(inner: scylla::Session) -> Self {
+    pub fn new(inner: InnerSession) -> Self {
         Self { inner }
     }
 
-    pub fn get_ref(&self) -> &scylla::Session {
+    pub fn get_ref(&self) -> &InnerSession {
         &self.inner
     }
 
-    /// This function is a wrapped version of [`scylla::Session::execute`]
+    /// This function is a wrapped version of [`scylla::client::session::Session::execute_unpaged`]
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` if the underlying Scylla session returns an [`ExecutionError`].
     pub async fn execute(
         &self,
         statement: &PreparedStatement,
         values: impl SerializeRow,
-    ) -> Result<QueryResult, QueryError> {
-        let query_result = self.inner.execute(statement, values).await;
+    ) -> Result<QueryResult, ExecutionError> {
+        let query_result = self.inner.execute_unpaged(statement, values).await;
 
         match query_result {
             Ok(result) => Ok(result),
@@ -45,40 +50,16 @@ impl Session {
         }
     }
 
-    /// This function is a wrapped version of [`scylla::Session::execute_paged`]
-    pub async fn execute_paged(
-        &self,
-        prepared: &PreparedStatement,
-        values: impl SerializeRow,
-        paging_state: Option<Bytes>,
-    ) -> Result<QueryResult, QueryError> {
-        let query_result = self
-            .inner
-            .execute_paged(prepared, values, paging_state)
-            .await;
-
-        match query_result {
-            Ok(result) => Ok(result),
-            Err(result) => {
-                #[cfg(debug_assertions)]
-                log::error!(
-                    "Error executing CQL statement: '{}': {:?}",
-                    prepared.get_statement(),
-                    result
-                );
-                #[cfg(not(debug_assertions))]
-                log::error!("Error executing PreparedStatement: {:?}", result);
-                Err(result)
-            }
-        }
-    }
-
-    /// This function is a wrapped version of [`scylla::Session::batch`]
+    /// This function is a wrapped version of [`scylla::client::session::Session::batch`]
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` if the underlying Scylla session returns an [`ExecutionError`].
     pub async fn batch(
         &self,
         batch: &Batch,
         query_args: impl BatchValues,
-    ) -> Result<QueryResult, QueryError> {
+    ) -> Result<QueryResult, ExecutionError> {
         let query_result = self.inner.batch(batch, query_args).await;
 
         match query_result {
@@ -91,9 +72,9 @@ impl Session {
     }
 }
 
-// exposes scylla:Session transparently
+// exposes scylla::client::session::Session transparently
 impl Deref for Session {
-    type Target = scylla::Session;
+    type Target = InnerSession;
     fn deref(&self) -> &Self::Target {
         &self.inner
     }

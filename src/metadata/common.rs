@@ -5,20 +5,24 @@ use crate::metadata::schema_utils::DeterministicDbSchemaData;
 use crate::metadata::METADATA_KEYSPACE;
 use crate::scylla_session_wrapper::Session;
 use scylla::statement::Consistency::Quorum;
-use scylla::IntoTypedRows;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+/// Computes a deterministic UUID for the current schema of `keyspace` by hashing its structure.
+///
+/// # Errors
+///
+/// Returns `Err` if the keyspace is not found in the cluster metadata, schema serialization
+/// fails, or the resulting hash cannot be converted to a UUID.
 pub async fn compute_current_schema_uuid(
     session: &Session,
     keyspace: &str,
 ) -> Result<Uuid, MigrationError> {
     session.refresh_metadata().await?;
 
-    let cluster_data = &session.get_cluster_data();
-    let keyspace_info = cluster_data
-        .get_keyspace_info()
-        .get(keyspace)
+    let cluster_state = session.get_cluster_state();
+    let keyspace_info = cluster_state
+        .get_keyspace(keyspace)
         .ok_or(MigrationError::KeyspaceNotFound)?;
 
     let schema_json = serde_json::to_string_pretty(&DeterministicDbSchemaData::from(keyspace_info))
@@ -40,21 +44,30 @@ pub async fn compute_current_schema_uuid(
     Ok(uuid)
 }
 
+/// Verifies that the live schema of `keyspace` matches the version stored in the metadata table.
+///
+/// # Errors
+///
+/// Returns `Err` if the metadata query fails, no metadata row exists, or the stored
+/// schema version does not match the current schema (`MigrationError::SchemaMismatch`).
 pub async fn check_schema_consistency(
     session: &Session,
     keyspace: &str,
 ) -> Result<(), MigrationError> {
     let current = compute_current_schema_uuid(session, keyspace).await?;
 
-    let prepared = session
+    let mut prepared = session
         .prepare(format!(
-            "SELECT schema_version FROM {METADATA_KEYSPACE}.migrations_metadata"
+            "SELECT schema_version FROM {METADATA_KEYSPACE}.migrations_metadata WHERE ks = ?"
         ))
         .await?;
-    let result = session.execute(&prepared, ()).await?;
+    prepared.set_consistency(Quorum);
 
-    if let Some(row) = result.rows_or_empty().into_typed::<(Uuid,)>().next() {
-        let (stored,) = row?;
+    let result = session.execute(&prepared, (keyspace,)).await?;
+    let rows_result = result.into_rows_result()?;
+
+    if let Some(row) = rows_result.rows::<(Uuid,)>()?.next() {
+        let (stored,) = row.map_err(|_| MigrationError::InvalidMigrationData)?;
         return if stored == current {
             Ok(())
         } else {
@@ -64,54 +77,84 @@ pub async fn check_schema_consistency(
     Err(MigrationError::InvalidMigrationData)
 }
 
-pub async fn add_successful_migration(session: &Session, tag: &str) -> Result<(), MigrationError> {
+/// Records a successfully applied migration `tag` for `keyspace` in the migrations table.
+///
+/// # Errors
+///
+/// Returns `Err` if the INSERT query fails.
+pub async fn add_successful_migration(
+    session: &Session,
+    keyspace: &str,
+    tag: &str,
+) -> Result<(), MigrationError> {
     let prepared = session
         .prepare(format!(
-            "INSERT INTO {METADATA_KEYSPACE}.migrations (name) VALUES (?)"
+            "INSERT INTO {METADATA_KEYSPACE}.migrations (ks, name) VALUES (?, ?)"
         ))
         .await?;
-    session.execute(&prepared, (tag,)).await?;
+    session.execute(&prepared, (keyspace, tag)).await?;
     Ok(())
 }
 
+/// Updates the stored schema version for `keyspace` to reflect the current live schema.
+///
+/// # Errors
+///
+/// Returns `Err` if computing the current schema UUID or the UPDATE query fails.
 pub async fn update_migration_metadata(
     session: &Session,
     keyspace: &str,
 ) -> Result<(), MigrationError> {
     let current = compute_current_schema_uuid(session, keyspace).await?;
 
-    let prepared = session
-        .prepare(format!(
-            "UPDATE {METADATA_KEYSPACE}.migrations_metadata SET schema_version = ? WHERE id = 0"
-        ))
-        .await?;
-    let result = session.execute(&prepared, (current,)).await?;
-    result.result_not_rows()?;
-    Ok(())
-}
-
-pub async fn get_executed_migrations(session: &Session) -> Result<HashSet<String>, MigrationError> {
     let mut prepared = session
         .prepare(format!(
-            "SELECT name FROM {METADATA_KEYSPACE}.migrations"
+            "UPDATE {METADATA_KEYSPACE}.migrations_metadata SET schema_version = ? WHERE ks = ?"
         ))
         .await?;
     prepared.set_consistency(Quorum);
 
-    let result = session.execute(&prepared, ()).await?;
-    let rows = result.rows.unwrap_or(vec![]);
+    session.execute(&prepared, (current, keyspace)).await?;
+    Ok(())
+}
+
+/// Returns the set of migration tags already applied to `keyspace`.
+///
+/// # Errors
+///
+/// Returns `Err` if the SELECT query fails.
+pub async fn get_executed_migrations(
+    session: &Session,
+    keyspace: &str,
+) -> Result<HashSet<String>, MigrationError> {
+    let mut prepared = session
+        .prepare(format!(
+            "SELECT name FROM {METADATA_KEYSPACE}.migrations WHERE ks = ?"
+        ))
+        .await?;
+    prepared.set_consistency(Quorum);
+
+    let result = session.execute(&prepared, (keyspace,)).await?;
+    let rows_result = result.into_rows_result()?;
 
     let mut migrations = HashSet::new();
-    for row in rows.into_typed::<(String,)>() {
-        migrations.insert(row?.0);
+    for row in rows_result.rows::<(String,)>()? {
+        let (name,) = row.map_err(|_| MigrationError::InvalidMigrationData)?;
+        migrations.insert(name);
     }
     Ok(migrations)
 }
 
-/// Acquires an exclusive schema-update lock via CAS with a TTL.
-/// Returns the lock UUID on success, or None if already locked.
+/// Attempts to acquire the distributed CAS migration lock for `keyspace`.
+///
+/// Returns `Some(uuid)` if the lock was acquired, or `None` if another node holds it.
+///
+/// # Errors
+///
+/// Returns `Err` if the LWT query fails or the result row is missing.
 pub async fn lock_schema_updates(
     session: &Session,
+    keyspace: &str,
     schema_lock_ttl: i64,
 ) -> Result<Option<Uuid>, MigrationError> {
     let lock_uuid = Uuid::new_v4();
@@ -120,13 +163,13 @@ pub async fn lock_schema_updates(
     let mut prepared = session
         .prepare(format!(
             "UPDATE {METADATA_KEYSPACE}.migrations_metadata USING TTL {schema_lock_ttl}
-             SET locked_by = ? WHERE id = 0 IF locked_by = NULL"
+             SET locked_by = ? WHERE ks = ? IF locked_by = NULL"
         ))
         .await?;
     prepared.set_consistency(Quorum);
 
-    let result = session.execute(&prepared, (lock_uuid,)).await?;
-    let row = result.maybe_first_row_typed::<(bool, Option<Uuid>)>()?;
+    let result = session.execute(&prepared, (lock_uuid, keyspace)).await?;
+    let row = result.into_rows_result()?.maybe_first_row::<(bool, Option<Uuid>)>()?;
 
     if let Some((applied, _)) = row {
         return Ok(if applied { Some(lock_uuid) } else { None });
@@ -134,21 +177,29 @@ pub async fn lock_schema_updates(
     Err(MigrationError::InvalidMigrationData)
 }
 
-/// Releases the schema lock.
+/// Releases the distributed CAS migration lock for `keyspace` if `lock_uuid` still matches.
+///
+/// Returns `true` if the lock was released, `false` if `lock_uuid` did not match (another
+/// node's lock or the TTL already expired it).
+///
+/// # Errors
+///
+/// Returns `Err` if the LWT query fails or the result row is missing.
 pub async fn unlock_schema_updates(
     session: &Session,
+    keyspace: &str,
     lock_uuid: Uuid,
 ) -> Result<bool, MigrationError> {
     let mut prepared = session
         .prepare(format!(
             "UPDATE {METADATA_KEYSPACE}.migrations_metadata
-             SET locked_by = NULL WHERE id = 0 IF locked_by = ?"
+             SET locked_by = NULL WHERE ks = ? IF locked_by = ?"
         ))
         .await?;
     prepared.set_consistency(Quorum);
 
-    let result = session.execute(&prepared, (lock_uuid,)).await?;
-    let row = result.maybe_first_row_typed::<(bool, Option<Uuid>)>()?;
+    let result = session.execute(&prepared, (keyspace, lock_uuid)).await?;
+    let row = result.into_rows_result()?.maybe_first_row::<(bool, Option<Uuid>)>()?;
 
     if let Some((applied, _)) = row {
         return Ok(applied);

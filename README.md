@@ -86,13 +86,13 @@ use scylla_rs_migrate::{metadata, run_migration, MigrationError, Session};
 
 eachmodule::template!("src/migrations", "mod {};");
 
-pub async fn migrate_all(session: &Session) -> Result<(), MigrationError> {
-    let done = metadata::common::get_executed_migrations(session).await?;
+pub async fn migrate_all(session: &Session, keyspace: &str) -> Result<(), MigrationError> {
+    let done = metadata::common::get_executed_migrations(session, keyspace).await?;
 
     eachmodule::template!(
         "src/migrations",
         "if !done.contains(\"{}\") {
-            run_migration(session, \"{}\", {}::up, {}::down).await?;
+            run_migration(session, keyspace, \"{}\", {}::up, {}::down).await?;
         }"
     );
     Ok(())

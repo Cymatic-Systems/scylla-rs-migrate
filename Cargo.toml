@@ -2,6 +2,71 @@
 members = [".", "crates/eachmodule"]
 resolver = "2"
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "forbid"
+
+[workspace.lints.clippy]
+# allow
+module_name_repetitions = "allow"
+needless_lifetimes = "allow"
+type_complexity = "allow"
+match_bool = "allow"
+result_large_err = "allow"
+# warn
+undocumented_unsafe_blocks = "warn"
+get_unwrap = "warn"
+unwrap_used = "warn"
+doc_markdown = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+redundant_else = "warn"
+match_same_arms = "warn"
+semicolon_if_nothing_returned = "warn"
+map_flatten = "warn"
+cast_possible_truncation = "warn"
+cast_lossless = "warn"
+bool_to_int_with_if = "warn"
+checked_conversions = "warn"
+cloned_instead_of_copied = "warn"
+copy_iterator = "warn"
+default_trait_access = "warn"
+enum_glob_use = "warn"
+fn_params_excessive_bools = "warn"
+if_not_else = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+items_after_statements = "warn"
+iter_filter_is_ok = "warn"
+iter_filter_is_some = "warn"
+iter_not_returning_iterator = "warn"
+large_stack_arrays = "warn"
+large_types_passed_by_value = "warn"
+many_single_char_names = "warn"
+manual_is_variant_and = "warn"
+manual_let_else = "warn"
+manual_ok_or = "warn"
+manual_string_new = "warn"
+map_unwrap_or = "warn"
+match_wild_err_arm = "warn"
+match_wildcard_for_single_variants = "warn"
+mismatching_type_param_order = "warn"
+mut_mut = "warn"
+needless_bitwise_bool = "warn"
+needless_continue = "warn"
+needless_for_each = "warn"
+needless_pass_by_value = "warn"
+option_as_ref_cloned = "warn"
+option_option = "warn"
+range_minus_one = "warn"
+range_plus_one = "warn"
+redundant_closure_for_method_calls = "warn"
+similar_names = "warn"
+single_char_pattern = "warn"
+struct_excessive_bools = "warn"
+trivially_copy_pass_by_ref = "warn"
+unnested_or_patterns = "warn"
+verbose_bit_mask = "warn"
+
 [package]
 name = "scylla-rs-migrate"
 version = "0.1.0"
@@ -10,6 +75,9 @@ description = "Schema migration library for ScyllaDB and Apache Cassandra using 
 license = "MIT OR Apache-2.0"
 keywords = ["scylladb", "cassandra", "migration", "cql", "database"]
 categories = ["database"]
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "scylla-rs-migrate"
@@ -20,16 +88,20 @@ required-features = ["cli"]
 cli = ["dep:clap", "dep:chrono", "dep:tokio"]
 
 [dependencies]
-eachmodule = { path = "crates/eachmodule" }
-scylla = "=0.11.1"
-# Pin to avoid transitive hashbrown >=0.17 (requires Rust/Cargo 1.85+)
-indexmap = "=2.6.0"
-sha2 = "=0.10.8"
-uuid = { version = "=1.11.0", features = ["v4"] }
-serde = { version = "=1.0.210", features = ["derive"] }
-serde_json = "=1.0.132"
-thiserror = "=1.0.65"
-log = "=0.4.22"
-clap = { version = "=4.5.20", features = ["derive", "env"], optional = true }
-chrono = { version = "=0.4.38", optional = true }
-tokio = { version = "=1.41.1", features = ["full"], optional = true }
+scylla = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+clap = { version = "4", features = ["derive", "env"], optional = true }
+chrono = { version = "0.4", optional = true }
+tokio = { version = ">=1.41", features = ["full"], optional = true }
+
+[dev-dependencies]
+tokio = { version = ">=1.41", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+rstest = "0.23"
+testcontainers = "0.27"
+testcontainers-modules = { version = "0.15", features = ["scylladb"] }
