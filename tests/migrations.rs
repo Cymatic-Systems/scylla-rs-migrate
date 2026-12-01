@@ -73,23 +73,18 @@ async fn migrate_skips_already_recorded_expect_ok(#[future(awt)] prepared_sessio
     let (session, ks) = prepared_session;
     run_migration(&session, &ks, "mig_a", up_a, down_a)
         .await
-        .expect("initial migration a failed");
+        .expect("first run failed");
+
+    // When
+    run_migration(&session, &ks, "mig_a", up_a, down_a)
+        .await
+        .expect("second run should be a no-op");
+
+    // Then
     let done = metadata::common::get_executed_migrations(&session, &ks)
         .await
         .expect("failed to fetch executed migrations");
-
-    // When
-    if !done.contains("mig_a") {
-        run_migration(&session, &ks, "mig_a", up_a, down_a)
-            .await
-            .expect("re-run of migration a failed");
-    }
-
-    // Then
-    let done2 = metadata::common::get_executed_migrations(&session, &ks)
-        .await
-        .expect("failed to fetch executed migrations");
-    assert_eq!(done2.len(), 1, "migration should not be recorded twice");
+    assert_eq!(done.len(), 1, "migration should not be recorded twice");
 }
 
 #[rstest]
@@ -149,8 +144,8 @@ async fn execute_statements_with_invalid_cql_expect_error(#[future(awt)] bare_se
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::QueryError(_))),
-        "expected QueryError for invalid CQL, got {:?}",
+        matches!(result, Err(MigrationError::PrepareError(_))),
+        "expected PrepareError for invalid CQL, got {:?}",
         result
     );
 }

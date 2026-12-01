@@ -60,7 +60,12 @@ fn container_port_sync() -> u16 {
 
             rt.block_on(async move {
                 let container = testcontainers::runners::AsyncRunner::start(
-                    ScyllaDB::default().with_startup_timeout(Duration::from_secs(300)),
+                    ScyllaDB::default()
+                        .with_startup_timeout(Duration::from_secs(300))
+                        // Bind CQL to all interfaces so Docker's port mapping works,
+                        // and broadcast 127.0.0.1 so the driver doesn't try to reconnect
+                        // to the container's internal bridge IP after topology discovery.
+                        .with_cmd(["--rpc-address", "0.0.0.0", "--broadcast-rpc-address", "127.0.0.1", "--smp", "1"]),
                 )
                 .await
                 .expect("Failed to start ScyllaDB container");

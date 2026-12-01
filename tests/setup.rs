@@ -57,7 +57,7 @@ async fn setup_creates_tracking_tables_expect_ok(#[future(awt)] prepared_session
     // Given
     let (session, _ks) = prepared_session;
 
-    // Then
+    // When / Then
     for table in &["migrations", "migrations_metadata"] {
         session
             .query_unpaged(

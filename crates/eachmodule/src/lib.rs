@@ -37,6 +37,53 @@ impl Parse for Args {
     }
 }
 
+/// Scans `path` for `.rs` migration files and generates:
+/// - a `mod` declaration for each file
+/// - a `pub async fn migrate_all` that calls `run_migration` on each in order
+///
+/// Place this macro in your `migrations/mod.rs`:
+/// ```ignore
+/// scylla_rs_migrate::define_migrations!("src/migrations");
+/// ```
+#[proc_macro]
+pub fn define_migrations(input: TokenStream) -> TokenStream {
+    let path_lit = parse_macro_input!(input as LitStr);
+    let path = path_lit.value();
+
+    let dir = match env::var_os("CARGO_MANIFEST_DIR") {
+        Some(manifest_dir) => PathBuf::from(manifest_dir).join(&path),
+        None => PathBuf::from(&path),
+    };
+
+    let module_names = match list_source_files(dir) {
+        Ok(names) => names.into_iter().map(to_module_name).collect::<Vec<_>>(),
+        Err(_) => return "".parse().unwrap(),
+    };
+
+    let mut code = String::new();
+
+    for name in &module_names {
+        code.push_str(&format!("mod {name};\n"));
+    }
+
+    code.push_str(
+        "pub async fn migrate_all(\
+            session: &::scylla_rs_migrate::Session, \
+            keyspace: &str, \
+        ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {\n",
+    );
+
+    for name in &module_names {
+        code.push_str(&format!(
+            "::scylla_rs_migrate::run_migration(session, keyspace, \"{name}\", {name}::up, {name}::down).await?;\n"
+        ));
+    }
+
+    code.push_str("::core::result::Result::Ok(())\n}\n");
+
+    code.parse().unwrap()
+}
+
 #[proc_macro]
 pub fn template(input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(input as Args);

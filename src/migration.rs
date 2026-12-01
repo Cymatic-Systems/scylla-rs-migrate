@@ -14,15 +14,15 @@ use crate::{metadata, metadata::migration_errors::MigrationError};
 ///
 /// Returns `Err` if setup, locking, schema consistency check, `migrate_all_fn`, or the
 /// metadata update fails.
-pub async fn migrate<F, Fut>(
-    session: &Session,
-    keyspace: &str,
+pub async fn migrate<'s, F, Fut>(
+    session: &'s Session,
+    keyspace: &'s str,
     schema_lock_timeout: i64,
     migrate_all_fn: F,
 ) -> Result<(), MigrationError>
 where
-    F: FnOnce(&Session, &str) -> Fut,
-    Fut: Future<Output = Result<(), MigrationError>>,
+    F: FnOnce(&'s Session, &'s str) -> Fut,
+    Fut: Future<Output = Result<(), MigrationError>> + 's,
 {
     metadata::setup::execute(session, keyspace).await?;
 
@@ -63,6 +63,11 @@ pub async fn run_migration<
     up: fn(&'a Session) -> T1,
     down: fn(&'a Session) -> T2,
 ) -> Result<(), MigrationError> {
+    let done = metadata::common::get_executed_migrations(session, keyspace).await?;
+    if done.contains(tag) {
+        log::debug!("Migration {} already recorded, skipping", tag);
+        return Ok(());
+    }
     log::info!("Running migration {}", tag);
     match up(session).await {
         Err(err) => {
