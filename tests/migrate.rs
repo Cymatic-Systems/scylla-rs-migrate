@@ -41,7 +41,7 @@ async fn migrate_bails_silently_when_lock_held_expect_ok(
     // When
     migrate(&session, &ks, 30, fixture_migrations::migrate_all)
         .await
-        .expect("migrate returned error while lock was held — expected silent bail");
+        .expect("migrate returned error while lock was held, expected silent bail");
 
     // Then
     let done = metadata::common::get_executed_migrations(&session, &ks)
@@ -71,7 +71,7 @@ async fn migrate_releases_lock_on_failure_expect_error(
     // When
     migrate(&session, &ks, 30, fixture_migrations::migrate_all)
         .await
-        .expect("second migrate failed — lock may not have been released");
+        .expect("second migrate failed, lock may not have been released");
 
     // Then
     let done = metadata::common::get_executed_migrations(&session, &ks)

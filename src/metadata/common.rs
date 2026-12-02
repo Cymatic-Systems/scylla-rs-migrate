@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::metadata::migration_errors::MigrationError;
-use crate::metadata::schema_utils::DeterministicDbSchemaData;
+use crate::metadata::schema_utils;
 use crate::metadata::METADATA_KEYSPACE;
 use crate::scylla_session_wrapper::Session;
 use scylla::statement::Consistency::Quorum;
@@ -12,20 +12,15 @@ use uuid::Uuid;
 ///
 /// # Errors
 ///
-/// Returns `Err` if the keyspace is not found in the cluster metadata, schema serialization
-/// fails, or the resulting hash cannot be converted to a UUID.
+/// Returns `Err` if the keyspace is not found, any system_schema query fails, schema
+/// serialization fails, or the resulting hash cannot be converted to a UUID.
 pub async fn compute_current_schema_uuid(
     session: &Session,
     keyspace: &str,
 ) -> Result<Uuid, MigrationError> {
-    session.refresh_metadata().await?;
+    let schema = schema_utils::query_schema_data(session, keyspace).await?;
 
-    let cluster_state = session.get_cluster_state();
-    let keyspace_info = cluster_state
-        .get_keyspace(keyspace)
-        .ok_or(MigrationError::KeyspaceNotFound)?;
-
-    let schema_json = serde_json::to_string_pretty(&DeterministicDbSchemaData::from(keyspace_info))
+    let schema_json = serde_json::to_string_pretty(&schema)
         .map_err(MigrationError::UnableToSerializeSchema)?;
 
     #[cfg(debug_assertions)]
