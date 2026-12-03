@@ -42,6 +42,9 @@ pub enum MigrationError {
     #[error("Error verifying schema: Unable to find keyspace")]
     KeyspaceNotFound,
 
+    #[error("Migration lock is held by another instance")]
+    LockNotAcquired,
+
     #[error("Error serializing schema: {0}")]
     UnableToSerializeSchema(serde_json::Error),
 }

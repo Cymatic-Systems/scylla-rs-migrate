@@ -28,7 +28,7 @@ async fn migrate_runs_all_fixture_migrations_expect_ok(
 
 #[rstest]
 #[tokio::test]
-async fn migrate_bails_silently_when_lock_held_expect_ok(
+async fn migrate_errors_when_lock_held_expect_lock_not_acquired(
     #[future(awt)] prepared_session: (Session, String),
 ) {
     // Given
@@ -39,11 +39,14 @@ async fn migrate_bails_silently_when_lock_held_expect_ok(
         .expect("lock should not already be held");
 
     // When
-    migrate(&session, &ks, 30, fixture_migrations::migrate_all)
-        .await
-        .expect("migrate returned error while lock was held, expected silent bail");
+    let result = migrate(&session, &ks, 30, fixture_migrations::migrate_all).await;
 
     // Then
+    assert!(
+        matches!(result, Err(MigrationError::LockNotAcquired)),
+        "expected LockNotAcquired, got {:?}",
+        result
+    );
     let done = metadata::common::get_executed_migrations(&session, &ks)
         .await
         .expect("failed to fetch executed migrations");

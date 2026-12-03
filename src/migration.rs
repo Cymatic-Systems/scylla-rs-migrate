@@ -27,8 +27,7 @@ where
     metadata::setup::execute(session, keyspace).await?;
 
     let Some(lock) = metadata::common::lock_schema_updates(session, keyspace, schema_lock_timeout).await? else {
-        log::warn!("Warn: Unable to lock migrations table");
-        return Ok(());
+        return Err(MigrationError::LockNotAcquired);
     };
 
     metadata::common::check_schema_consistency(session, keyspace).await?;
@@ -97,18 +96,13 @@ fn split_statements(cql: &str) -> impl Iterator<Item = &str> {
 /// Returns `Err` if any statement fails to prepare or execute.
 pub async fn execute_statements(session: &Session, cql: &str) -> Result<(), MigrationError> {
     for stmt in split_statements(cql) {
-        log::trace!("Preparing CQL statement: {}", stmt);
-        let prepared = session.prepare(format!("{};", stmt)).await?;
-        log::trace!("Executing prepared CQL statement");
-        let result = session.execute(&prepared, ()).await;
-        if let Err(e) = result {
-            log::error!(
-                "An error occurred while executing CQL statement: {}",
-                e
-            );
+        #[cfg(debug_assertions)]
+        log::trace!("Executing CQL statement: {}", stmt);
+        if let Err(e) = session.query_unpaged(stmt, ()).await {
+            log::error!("An error occurred while executing CQL statement: {}", e);
             return Err(MigrationError::QueryError(e));
         }
-        log::trace!("Executed prepared CQL statement successfully");
+        log::trace!("Executed CQL statement successfully");
     }
     Ok(())
 }

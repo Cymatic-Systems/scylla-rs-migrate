@@ -7,6 +7,8 @@ use testcontainers::ImageExt;
 use testcontainers_modules::scylladb::ScyllaDB;
 
 extern "C" {
+    // std already links against libc which exposes this symbol. Registers "func" as a callback
+    // that gets called when the process exits.
     fn atexit(func: extern "C" fn()) -> i32;
 }
 

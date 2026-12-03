@@ -144,8 +144,8 @@ async fn execute_statements_with_invalid_cql_expect_error(#[future(awt)] bare_se
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::PrepareError(_))),
-        "expected PrepareError for invalid CQL, got {:?}",
+        matches!(result, Err(MigrationError::QueryError(_))),
+        "expected QueryError for invalid CQL, got {:?}",
         result
     );
 }
