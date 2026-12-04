@@ -18,7 +18,7 @@ scylla-rs-migrate = "0.1"
 Each migration is a `.rs` file with `up` and `down` async functions. The filename prefix determines execution order (alphabetical / timestamp).
 
 ```rust
-// src/migrations/20241120153045_create_users.rs
+// src/migrations/v202411201530_create_users.rs
 use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 
 pub async fn up(session: &Session) -> Result<(), MigrationError> {
@@ -34,16 +34,26 @@ pub async fn down(session: &Session) -> Result<(), MigrationError> {
 }
 ```
 
-### 2. Register the migrations folder
+### 2. Register your migrations
 
-One macro call in `mod.rs` discovers every `.rs` file in the folder at **compile time** and generates the `migrate_all` function automatically. No manual registration needed.
+One macro call in `mod.rs` generates the `migrate_all` function. Two modes are available.
+
+**Explicit list (recommended)** — you list each migration by name. The `add` command keeps this file up to date automatically:
+
+```rust
+// src/migrations/mod.rs
+scylla_rs_migrate::define_migrations![
+    v202411201530_create_users,
+    v202411201531_add_email,
+];
+```
+
+**Discovery** — scans the folder at compile time, no registration needed, but requires a one-time `build.rs` to avoid stale incremental builds (see Troubleshooting):
 
 ```rust
 // src/migrations/mod.rs
 scylla_rs_migrate::define_migrations!("src/migrations");
 ```
-
-Adding a new migration is as simple as dropping a new `.rs` file into the folder.
 
 ### 3. Run at startup
 
@@ -78,7 +88,7 @@ cargo install scylla-rs-migrate --features cli
 
 ```bash
 scylla-rs-migrate add create_users
-# → src/migrations/20241120153045_create_users.rs
+# → src/migrations/v202411201530_create_users.rs
 ```
 
 Custom output directory:
@@ -184,4 +194,26 @@ pub async fn down(session: &Session) -> Result<(), MigrationError> {
 - **Distributed lock**: A CAS lock with TTL prevents multiple application instances from running migrations concurrently. If the lock holder crashes, the TTL ensures the lock eventually expires and another instance can proceed.
 - **Automatic rollback**: When a migration's `up` fails, `down` is called automatically before the error is returned.
 - **Idempotent runner**: `run_migration` checks whether a migration tag has already been recorded before executing, so re-running `migrate_all` is always safe.
-- **Compile-time discovery**: `define_migrations!` scans the given directory at compile time. No runtime reflection, no configuration file. Just drop a `.rs` file in the folder and it is picked up on the next build.
+- **Compile-time macro**: `define_migrations!` generates `mod` declarations and `migrate_all` at compile time. In explicit list mode the CLI manages the list. In discovery mode the directory is scanned automatically.
+
+## Troubleshooting
+
+### New migration not picked up after `cargo build` (discovery mode, local development only)
+
+This does not affect explicit list mode. In discovery mode, Cargo's incremental compiler caches proc macro output keyed on the source text of `mod.rs`. That file never changes when you add a migration file, so Cargo can reuse the stale expansion and silently omit the new migration from the binary. CI and any clean build are unaffected.
+
+**Options, from lightest to most automatic:**
+
+- `touch src/migrations/mod.rs` before building. No setup required, but easy to forget.
+- `CARGO_INCREMENTAL=0 cargo build` to disable incremental compilation for that build.
+- `cargo clean` followed by a full rebuild.
+- Add a `build.rs` at your crate root for automatic invalidation on any directory change:
+
+```rust
+// build.rs
+fn main() {
+    println!("cargo:rerun-if-changed=src/migrations");
+}
+```
+
+Adjust the path to match the argument passed to `define_migrations!`.

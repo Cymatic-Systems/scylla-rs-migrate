@@ -1,17 +1,15 @@
 use proc_macro::TokenStream;
-use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
+use proc_macro2::{Ident, Span, TokenStream as TokenStream2, TokenTree};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
-use syn::parse::{Parse, ParseStream};
-use syn::token::Comma;
-use syn::{parse_macro_input, LitStr};
+use syn::punctuated::Punctuated;
+use syn::{parse_macro_input, LitStr, Token};
 
 #[allow(dead_code)]
 enum Error {
     Io(io::Error),
     Utf8(OsString),
-    Empty,
 }
 
 impl From<io::Error> for Error {
@@ -22,31 +20,29 @@ impl From<io::Error> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
-struct Args {
-    path: LitStr,
-    template: LitStr,
-}
-
-impl Parse for Args {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        let path: LitStr = input.parse()?;
-        input.parse::<Comma>()?;
-        let template: LitStr = input.parse()?;
-
-        Ok(Args { path, template })
-    }
-}
-
-/// Scans `path` for `.rs` migration files and generates:
-/// - a `mod` declaration for each file
-/// - a `pub async fn migrate_all` that calls `run_migration` on each in order
+/// Generates `mod` declarations and `pub async fn migrate_all` for a list of migration modules.
 ///
-/// Place this macro in your `migrations/mod.rs`:
+/// Two modes:
+///
+/// **Explicit list** — place in `migrations/mod.rs`, managed by `scylla-rs-migrate add`:
+/// ```ignore
+/// scylla_rs_migrate::define_migrations![v202411201530_create_users, v202411201531_add_email];
+/// ```
+///
+/// **Discovery** — scans a directory at compile time (requires `build.rs` for incremental builds):
 /// ```ignore
 /// scylla_rs_migrate::define_migrations!("src/migrations");
 /// ```
 #[proc_macro]
 pub fn define_migrations(input: TokenStream) -> TokenStream {
+    let first = TokenStream2::from(input.clone()).into_iter().next();
+    match first {
+        Some(TokenTree::Literal(_)) => define_migrations_path(input),
+        _ => define_migrations_explicit(input),
+    }
+}
+
+fn define_migrations_path(input: TokenStream) -> TokenStream {
     let path_lit = parse_macro_input!(input as LitStr);
     let path = path_lit.value();
 
@@ -55,14 +51,68 @@ pub fn define_migrations(input: TokenStream) -> TokenStream {
         None => PathBuf::from(&path),
     };
 
-    let module_names = match list_source_files(dir) {
-        Ok(names) => names.into_iter().map(to_module_name).collect::<Vec<_>>(),
-        Err(_) => return "".parse().unwrap(),
-    };
+    let Ok(stems) = list_source_files(dir) else { return TokenStream::new() };
 
+    // Build (stem, module_name) pairs. When they differ, a #[path] attribute is needed.
+    let entries: Vec<(String, String)> = stems
+        .into_iter()
+        .map(|s| {
+            let m = to_module_name(s.clone());
+            (s, m)
+        })
+        .collect();
+
+    generate_code_discovery(&entries)
+}
+
+fn define_migrations_explicit(input: TokenStream) -> TokenStream {
+    let parsed = syn::parse::Parser::parse(
+        Punctuated::<Ident, Token![,]>::parse_terminated,
+        input,
+    );
+    let idents = match parsed {
+        Ok(p) => p,
+        Err(e) => return e.to_compile_error().into(),
+    };
+    let module_names: Vec<String> = idents.into_iter().map(|i| i.to_string()).collect();
+    generate_code_explicit(&module_names)
+}
+
+fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
     let mut code = String::new();
 
-    for name in &module_names {
+    for (stem, module_name) in entries {
+        if stem != module_name {
+            code.push_str(&format!("#[path = \"{stem}.rs\"]\n"));
+        }
+        code.push_str(&format!("mod {module_name};\n"));
+    }
+
+    code.push_str(
+        "pub async fn migrate_all(\
+            session: &::scylla_rs_migrate::Session, \
+            keyspace: &str, \
+        ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {\n",
+    );
+
+    for (_, module_name) in entries {
+        code.push_str(&format!(
+            "::scylla_rs_migrate::run_migration(session, keyspace, \"{module_name}\", {module_name}::up, {module_name}::down).await?;\n"
+        ));
+    }
+
+    code.push_str("::core::result::Result::Ok(())\n}\n");
+    code.parse().unwrap_or_else(|e| {
+        syn::Error::new(Span::call_site(), format!("generated invalid code: {e}"))
+            .to_compile_error()
+            .into()
+    })
+}
+
+fn generate_code_explicit(module_names: &[String]) -> TokenStream {
+    let mut code = String::new();
+
+    for name in module_names {
         code.push_str(&format!("mod {name};\n"));
     }
 
@@ -73,19 +123,39 @@ pub fn define_migrations(input: TokenStream) -> TokenStream {
         ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {\n",
     );
 
-    for name in &module_names {
+    for name in module_names {
         code.push_str(&format!(
             "::scylla_rs_migrate::run_migration(session, keyspace, \"{name}\", {name}::up, {name}::down).await?;\n"
         ));
     }
 
     code.push_str("::core::result::Result::Ok(())\n}\n");
-
-    code.parse().unwrap()
+    code.parse().unwrap_or_else(|e| {
+        syn::Error::new(Span::call_site(), format!("generated invalid code: {e}"))
+            .to_compile_error()
+            .into()
+    })
 }
 
 #[proc_macro]
 pub fn template(input: TokenStream) -> TokenStream {
+    use syn::parse::{Parse, ParseStream};
+    use syn::token::Comma;
+
+    struct Args {
+        path: LitStr,
+        template: LitStr,
+    }
+
+    impl Parse for Args {
+        fn parse(input: ParseStream) -> syn::Result<Self> {
+            let path: LitStr = input.parse()?;
+            input.parse::<Comma>()?;
+            let template: LitStr = input.parse()?;
+            Ok(Args { path, template })
+        }
+    }
+
     let args = parse_macro_input!(input as Args);
     let path = args.path.value();
     let template = args.template.value();
@@ -103,12 +173,15 @@ pub fn template(input: TokenStream) -> TokenStream {
                 template
                     .replace("{}", &module_name)
                     .parse::<TokenStream2>()
-                    .unwrap()
+                    .unwrap_or_else(|e| {
+                        syn::Error::new(Span::call_site(), format!("invalid template: {e}"))
+                            .to_compile_error()
+                    })
             })
             .collect();
         return TokenStream::from(x);
     }
-    "".parse().unwrap()
+    TokenStream::new()
 }
 
 fn to_module_name(name: String) -> String {
@@ -116,7 +189,6 @@ fn to_module_name(name: String) -> String {
     if module_name.starts_with(|ch: char| ch.is_ascii_digit()) {
         module_name.insert(0, '_');
     }
-
     Ident::new(&module_name, Span::call_site()).to_string()
 }
 
@@ -152,10 +224,6 @@ fn list_source_files<P: AsRef<Path>>(dir: P) -> Result<Vec<String>> {
     failures.sort();
     if let Some(failure) = failures.into_iter().next() {
         return Err(Error::Utf8(failure));
-    }
-
-    if names.is_empty() {
-        return Err(Error::Empty);
     }
 
     names.sort();
