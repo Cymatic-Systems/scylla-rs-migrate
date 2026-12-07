@@ -41,6 +41,21 @@
 //! `scylla-rs-migrate revalidate`. If semantic, write a new migration instead. See
 //! [`guide::migration_integrity`][super::migration_integrity].
 //!
+//! ## `OutOfOrder { tag, applied_after }`
+//!
+//! A migration that sorts earlier in the sequence was run after one that sorts later.
+//!
+//! **Cause:** A new migration file was added with a timestamp or name that falls before an
+//! already-applied migration. For example, adding `v202411201000_backfill` after
+//! `v202411201530_create_users` has already been applied. Because migrations run in
+//! lexicographic tag order, this new file would execute before the existing one — inserting
+//! it into the middle of an already-committed sequence.
+//!
+//! **Response:** Do not reorder the existing sequence. Instead, add the new migration with
+//! a timestamp that comes after the latest applied migration. If the work truly must precede
+//! some future migration, that ordering should be enforced by the application logic inside
+//! `up`, not by the filename.
+//!
 //! ## `MigrationNotFound(tag)`
 //!
 //! A revalidation was attempted for a migration that has never been applied.

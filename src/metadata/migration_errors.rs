@@ -51,6 +51,9 @@ pub enum MigrationError {
     #[error("Migration '{0}' has not been applied and cannot be revalidated")]
     MigrationNotFound(String),
 
+    #[error("Migration '{tag}' was inserted out of order: '{applied_after}' has already been applied")]
+    OutOfOrder { tag: String, applied_after: String },
+
     #[error("Error serializing schema: {0}")]
     UnableToSerializeSchema(serde_json::Error),
 }

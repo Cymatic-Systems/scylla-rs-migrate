@@ -157,6 +157,28 @@ async fn migrate_rollback_down_also_fails_expect_error(#[future(awt)] prepared_s
 
 #[rstest]
 #[tokio::test]
+async fn migrate_errors_on_out_of_order_expect_out_of_order(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given: "z_mig" is applied first (sorts last lexicographically)
+    let (session, ks) = prepared_session;
+    run_migration(&session, &ks, "z_mig", up_b, down_b, "source_z_mig")
+        .await
+        .expect("z_mig setup failed");
+
+    // When: attempt to run "a_mig" which sorts before "z_mig"
+    let result = run_migration(&session, &ks, "a_mig", up_a, down_a, "source_a_mig").await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::OutOfOrder { .. })),
+        "expected OutOfOrder, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
 async fn execute_statements_with_invalid_cql_expect_error(#[future(awt)] bare_session: Session) {
     // Given
     let session = bare_session;

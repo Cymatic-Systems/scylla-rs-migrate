@@ -83,6 +83,14 @@ pub async fn run_migration<
         return Ok(());
     }
 
+    let applied = metadata::common::get_executed_migrations(session, keyspace).await?;
+    if let Some(later) = applied.iter().find(|t| t.as_str() > tag) {
+        return Err(MigrationError::OutOfOrder {
+            tag: tag.to_owned(),
+            applied_after: later.clone(),
+        });
+    }
+
     log::info!("Running migration {}", tag);
     match up(session).await {
         Err(err) => {
