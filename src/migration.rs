@@ -97,13 +97,25 @@ pub async fn run_migration<
     }
 }
 
-/// Computes a SHA-256 hash of the migration source, normalized through the Rust token stream.
+/// Computes the checksum for a migration source string.
 ///
-/// Parsing the source as a `TokenStream` strips comments and collapses all whitespace, so
-/// `rustfmt` runs and comment edits do not change the stored checksum. Only real code changes
-/// (different CQL literals, altered logic, renamed identifiers) produce a new hash.
-/// Falls back to hashing the raw bytes if the source cannot be tokenized.
-fn compute_checksum(source: &str) -> String {
+/// This is the same function used internally by [`run_migration`] to produce the hash
+/// stored in the metadata table on first apply and compared on every subsequent run.
+/// Expose it here so callers can inspect or verify checksums without running a migration.
+///
+/// The hash is SHA-256 of the source after normalisation through the Rust token stream,
+/// which strips comments and collapses whitespace. Only real code changes (different CQL
+/// literals, altered logic, renamed identifiers) produce a different hash.
+/// Falls back to hashing the raw bytes if the source cannot be tokenised.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// let source = std::fs::read_to_string("src/migrations/v202411201530_create_users.rs")?;
+/// let checksum = scylla_rs_migrate::compute_checksum(&source);
+/// println!("{checksum}"); // 64-character lowercase hex string
+/// ```
+pub fn compute_checksum(source: &str) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
 
