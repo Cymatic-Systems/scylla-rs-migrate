@@ -86,7 +86,8 @@ pub async fn add_successful_migration(
 ) -> Result<(), MigrationError> {
     let prepared = session
         .prepare(format!(
-            "INSERT INTO {metadata_keyspace}.migrations (ks, name, checksum) VALUES (?, ?, ?)"
+            "INSERT INTO {metadata_keyspace}.migrations (ks, name, checksum, applied_at)
+             VALUES (?, ?, ?, toTimestamp(now()))"
         ))
         .await?;
     session.execute(&prepared, (keyspace, tag, checksum)).await?;

@@ -24,19 +24,27 @@ pub async fn execute(
     let create_migrations = session
         .prepare(format!(
             "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations (
-                ks       text,
-                name     text,
-                checksum text,
+                ks         text,
+                name       text,
+                checksum   text,
+                applied_at timestamp,
                 PRIMARY KEY (ks, name)
             );"
         ))
         .await?;
     session.execute(&create_migrations, ()).await?;
 
-    // Add checksum column to tables created before this column was introduced
+    // Add columns to tables created before they were introduced; silently ignore if already present
     session
         .query_unpaged(
             format!("ALTER TABLE {metadata_keyspace}.migrations ADD checksum text"),
+            (),
+        )
+        .await
+        .ok();
+    session
+        .query_unpaged(
+            format!("ALTER TABLE {metadata_keyspace}.migrations ADD applied_at timestamp"),
             (),
         )
         .await
