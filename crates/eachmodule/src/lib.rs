@@ -95,9 +95,9 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
         ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {\n",
     );
 
-    for (_, module_name) in entries {
+    for (stem, module_name) in entries {
         code.push_str(&format!(
-            "::scylla_rs_migrate::run_migration(session, keyspace, \"{module_name}\", {module_name}::up, {module_name}::down).await?;\n"
+            "::scylla_rs_migrate::run_migration(session, keyspace, \"{module_name}\", {module_name}::up, {module_name}::down, include_str!(\"{stem}.rs\")).await?;\n"
         ));
     }
 
@@ -125,7 +125,7 @@ fn generate_code_explicit(module_names: &[String]) -> TokenStream {
 
     for name in module_names {
         code.push_str(&format!(
-            "::scylla_rs_migrate::run_migration(session, keyspace, \"{name}\", {name}::up, {name}::down).await?;\n"
+            "::scylla_rs_migrate::run_migration(session, keyspace, \"{name}\", {name}::up, {name}::down, include_str!(\"{name}.rs\")).await?;\n"
         ));
     }
 

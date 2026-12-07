@@ -72,7 +72,7 @@ pub async fn check_schema_consistency(
     Err(MigrationError::InvalidMigrationData)
 }
 
-/// Records a successfully applied migration `tag` for `keyspace` in the migrations table.
+/// Records a successfully applied migration `tag` with its source `checksum` for `keyspace`.
 ///
 /// # Errors
 ///
@@ -81,14 +81,64 @@ pub async fn add_successful_migration(
     session: &Session,
     keyspace: &str,
     tag: &str,
+    checksum: &str,
 ) -> Result<(), MigrationError> {
     let prepared = session
         .prepare(format!(
-            "INSERT INTO {METADATA_KEYSPACE}.migrations (ks, name) VALUES (?, ?)"
+            "INSERT INTO {METADATA_KEYSPACE}.migrations (ks, name, checksum) VALUES (?, ?, ?)"
         ))
         .await?;
-    session.execute(&prepared, (keyspace, tag)).await?;
+    session.execute(&prepared, (keyspace, tag, checksum)).await?;
     Ok(())
+}
+
+/// Overwrites the stored checksum for an already-applied migration `tag`.
+///
+/// # Errors
+///
+/// Returns `Err` if the UPDATE query fails.
+pub async fn update_migration_checksum(
+    session: &Session,
+    keyspace: &str,
+    tag: &str,
+    checksum: &str,
+) -> Result<(), MigrationError> {
+    let prepared = session
+        .prepare(format!(
+            "UPDATE {METADATA_KEYSPACE}.migrations SET checksum = ? WHERE ks = ? AND name = ?"
+        ))
+        .await?;
+    session.execute(&prepared, (checksum, keyspace, tag)).await?;
+    Ok(())
+}
+
+/// Returns the recorded state for a single migration `tag` in `keyspace`.
+///
+/// - `Ok(None)` — migration has not been applied.
+/// - `Ok(Some(None))` — migration was applied before checksum tracking was introduced.
+/// - `Ok(Some(Some(checksum)))` — migration was applied and its checksum is stored.
+///
+/// # Errors
+///
+/// Returns `Err` if the SELECT query fails.
+pub(crate) async fn fetch_migration_state(
+    session: &Session,
+    keyspace: &str,
+    tag: &str,
+) -> Result<Option<Option<String>>, MigrationError> {
+    let mut prepared = session
+        .prepare(format!(
+            "SELECT checksum FROM {METADATA_KEYSPACE}.migrations WHERE ks = ? AND name = ?"
+        ))
+        .await?;
+    prepared.set_consistency(Quorum);
+
+    let result = session.execute(&prepared, (keyspace, tag)).await?;
+    let maybe_row = result
+        .into_rows_result()?
+        .maybe_first_row::<(Option<String>,)>()?;
+
+    Ok(maybe_row.map(|(checksum,)| checksum))
 }
 
 /// Updates the stored schema version for `keyspace` to reflect the current live schema.

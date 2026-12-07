@@ -1,0 +1,110 @@
+//! # The `define_migrations!` macro
+//!
+//! [`define_migrations!`][crate::define_migrations] is a proc macro placed in
+//! `migrations/mod.rs`. It generates two things:
+//!
+//! - A `mod <name>;` declaration for every migration.
+//! - A `pub async fn migrate_all(session, keyspace)` that calls
+//!   [`run_migration`][crate::run_migration] for each in the listed order.
+//!
+//! The macro supports two modes.
+//!
+//! ## Explicit list mode (recommended)
+//!
+//! ```rust,ignore
+//! scylla_rs_migrate::define_migrations![
+//!     v202411201530_create_users,
+//!     v202411201531_add_email,
+//!     v202411201532_add_phone,
+//! ];
+//! ```
+//!
+//! You list each migration by its module name. The order determines execution order.
+//! The `scylla-rs-migrate add` CLI command inserts new entries in sorted order
+//! automatically; you rarely need to edit this file by hand.
+//!
+//! **Why this mode is preferred:** adding a migration modifies `mod.rs`, which Cargo treats
+//! as a source change and recompiles the macro. Discovery mode does not have this property;
+//! see [`guide::incremental_builds`][super::incremental_builds].
+//!
+//! ## Discovery mode
+//!
+//! ```rust,ignore
+//! scylla_rs_migrate::define_migrations!("src/migrations");
+//! ```
+//!
+//! The macro scans the given directory at compile time (relative to `CARGO_MANIFEST_DIR`)
+//! and discovers all `.rs` files, excluding `mod.rs`, `lib.rs`, and `main.rs`. Files are
+//! processed in alphabetical order.
+//!
+//! No registration step is needed: drop a file in the directory and it will be included
+//! on the next **clean** build. For incremental builds an extra step is required — see
+//! [`guide::incremental_builds`][super::incremental_builds].
+//!
+//! If the directory cannot be read, the macro silently generates an empty `migrate_all`
+//! rather than producing a compile error.
+//!
+//! ## What the macro generates
+//!
+//! For a list `[v202411201530_create_users, v202411201531_add_email]`, the generated code
+//! is roughly:
+//!
+//! ```rust,ignore
+//! mod v202411201530_create_users;
+//! mod v202411201531_add_email;
+//!
+//! pub async fn migrate_all(
+//!     session: &scylla_rs_migrate::Session,
+//!     keyspace: &str,
+//! ) -> Result<(), scylla_rs_migrate::MigrationError> {
+//!     scylla_rs_migrate::run_migration(
+//!         session, keyspace,
+//!         "v202411201530_create_users",
+//!         v202411201530_create_users::up,
+//!         v202411201530_create_users::down,
+//!         include_str!("v202411201530_create_users.rs"),
+//!     ).await?;
+//!     scylla_rs_migrate::run_migration(
+//!         session, keyspace,
+//!         "v202411201531_add_email",
+//!         v202411201531_add_email::up,
+//!         v202411201531_add_email::down,
+//!         include_str!("v202411201531_add_email.rs"),
+//!     ).await?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! The `include_str!` embeds each migration's source at compile time. This is used to
+//! compute the checksum stored in the metadata table on first apply and verified on
+//! every subsequent run. See [`guide::migration_integrity`][super::migration_integrity].
+//!
+//! ## File naming and identifier rules
+//!
+//! Migration file names are transformed into Rust identifiers by the following rules,
+//! applied to the file stem (name without `.rs`):
+//!
+//! - Hyphens (`-`) are replaced with underscores (`_`).
+//! - If the name starts with a digit, an underscore is prepended.
+//!
+//! For example, `20241120-create-users.rs` becomes the module name `_20241120_create_users`.
+//! Note that the stored migration **tag** in the database is the transformed identifier, not
+//! the original filename.
+//!
+//! **Recommendation:** use the `v{YYYYMMDDHHMM}_{description}` convention. The `v` prefix
+//! prevents the underscore prepend, keeps names valid identifiers without transformation,
+//! and sorts correctly against any other `v`-prefixed names.
+//!
+//! ## Using `define_migrations!` inside a binary
+//!
+//! The macro can be called from anywhere a module declaration is valid, including inside
+//! a `mod` block in a binary:
+//!
+//! ```rust,ignore
+//! mod migrations {
+//!     scylla_rs_migrate::define_migrations![v202411201530_create_users];
+//! }
+//! ```
+//!
+//! In this case `include_str!` paths are resolved relative to the file containing the
+//! `define_migrations!` invocation (the standard Rust rule for `include_str!`).

@@ -1,6 +1,7 @@
 use chrono::Local;
 use clap::{Parser, Subcommand};
 use std::{fs, path::PathBuf, process};
+use scylla_rs_migrate::cli;
 
 #[derive(Parser)]
 #[command(name = "scylla-rs-migrate", version, about = "ScyllaDB / Cassandra migration tool")]
@@ -37,15 +38,41 @@ enum Command {
         #[arg(long, default_value = "migrate")]
         bin: String,
     },
+    /// Update the stored checksum for a migration whose source was intentionally changed
+    Revalidate {
+        /// Name of the migration to revalidate, e.g. `v202411201530_create_users`
+        name: String,
+
+        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
+        uri: String,
+
+        #[arg(long, env = "SCYLLA_KEYSPACE")]
+        keyspace: String,
+
+        #[arg(long, env = "SCYLLA_USER")]
+        user: Option<String>,
+
+        #[arg(long, env = "SCYLLA_PASSWORD")]
+        password: Option<String>,
+
+        /// Directory containing the migration source files (default: `src/migrations`)
+        #[arg(long, default_value = "src/migrations")]
+        path: PathBuf,
+    },
 }
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let cli = Cli::parse();
 
     match cli.command {
         Command::Add { name, path } => cmd_add(&name, &path),
         Command::Run { uri, keyspace, user, password, bin } => {
-            cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &bin)
+            cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &bin);
+        }
+        Command::Revalidate { name, uri, keyspace, user, password, path } => {
+            cmd_revalidate(&name, &uri, &keyspace, user.as_deref(), password.as_deref(), &path)
+                .await;
         }
     }
 }
@@ -247,6 +274,42 @@ fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>
     if !status.success() {
         process::exit(status.code().unwrap_or(1));
     }
+}
+
+async fn cmd_revalidate(
+    name: &str,
+    uri: &str,
+    keyspace: &str,
+    user: Option<&str>,
+    password: Option<&str>,
+    path: &PathBuf,
+) {
+    let file_path = path.join(format!("{name}.rs"));
+    let source = fs::read_to_string(&file_path).unwrap_or_else(|e| {
+        eprintln!("Failed to read {}: {}", file_path.display(), e);
+        process::exit(1);
+    });
+
+    let config = cli::Config {
+        uri: uri.to_owned(),
+        keyspace: keyspace.to_owned(),
+        user: user.map(str::to_owned),
+        password: password.map(str::to_owned),
+        lock_timeout_secs: 300,
+    };
+    let session = cli::connect(&config).await.unwrap_or_else(|e| {
+        eprintln!("Failed to connect to {uri}: {e}");
+        process::exit(1);
+    });
+
+    scylla_rs_migrate::revalidate_migration(&session, keyspace, name, &source)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to revalidate '{name}': {e}");
+            process::exit(1);
+        });
+
+    println!("Revalidated checksum for '{name}' in keyspace '{keyspace}'");
 }
 
 #[cfg(test)]

@@ -45,6 +45,12 @@ pub enum MigrationError {
     #[error("Migration lock is held by another instance")]
     LockNotAcquired,
 
+    #[error("Migration '{0}' source has changed since it was applied; editing applied migrations is not allowed")]
+    ChecksumMismatch(String),
+
+    #[error("Migration '{0}' has not been applied and cannot be revalidated")]
+    MigrationNotFound(String),
+
     #[error("Error serializing schema: {0}")]
     UnableToSerializeSchema(serde_json::Error),
 }

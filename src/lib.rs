@@ -1,3 +1,51 @@
+//! Schema migration library for ScyllaDB and Apache Cassandra using Rust migration scripts.
+//!
+//! Each migration is an async Rust function, giving you the full language for data
+//! backfills, conditional logic, and multi-step transformations — not just DDL strings.
+//! The library handles distributed coordination (CAS lock), schema drift detection
+//! (hash verification), source integrity (checksums), and automatic rollback on failure.
+//!
+//! # Quick start
+//!
+//! ```rust,ignore
+//! // src/migrations/v202411201530_create_users.rs
+//! use scylla_rs_migrate::{execute_statements, MigrationError, Session};
+//!
+//! pub async fn up(session: &Session) -> Result<(), MigrationError> {
+//!     execute_statements(session, "CREATE TABLE users (id uuid PRIMARY KEY)").await
+//! }
+//!
+//! pub async fn down(session: &Session) -> Result<(), MigrationError> {
+//!     execute_statements(session, "DROP TABLE users").await
+//! }
+//! ```
+//!
+//! ```rust,ignore
+//! // src/migrations/mod.rs
+//! scylla_rs_migrate::define_migrations![v202411201530_create_users];
+//! ```
+//!
+//! ```rust,ignore
+//! // at startup, before serving requests
+//! migrate(&session, "my_keyspace", 300, crate::migrations::migrate_all).await?;
+//! ```
+//!
+//! See [`guide::getting_started`] for the complete setup including a standalone migration
+//! binary.
+//!
+//! # Guides
+//!
+//! | Guide | Contents |
+//! |---|---|
+//! | [`guide::getting_started`] | Full setup: writing, registering, and running migrations |
+//! | [`guide::define_migrations`] | The macro: explicit list vs discovery mode, naming, what gets generated |
+//! | [`guide::safety`] | Distributed lock, schema hash, automatic rollback, consistency |
+//! | [`guide::migration_integrity`] | Checksums: what is detected, `ChecksumMismatch`, `revalidate` |
+//! | [`guide::incremental_builds`] | Discovery mode and the incremental compilation caveat |
+//! | [`guide::cli`] | CLI reference: `add`, `run`, `revalidate` |
+//! | [`guide::errors`] | Every [`MigrationError`] variant: cause and response |
+
+pub mod guide;
 pub mod metadata;
 pub mod migration;
 pub mod scylla_session_wrapper;
@@ -9,5 +57,5 @@ pub use eachmodule::define_migrations;
 pub use eachmodule::template;
 pub use metadata::migration_errors::MigrationError;
 pub use metadata::METADATA_KEYSPACE;
-pub use migration::{execute_statements, migrate, run_migration};
+pub use migration::{execute_statements, migrate, revalidate_migration, run_migration};
 pub use scylla_session_wrapper::Session;

@@ -51,10 +51,10 @@ async fn migrate_runs_pending_migrations_expect_ok(#[future(awt)] prepared_sessi
     let (session, ks) = prepared_session;
 
     // When
-    run_migration(&session, &ks, "mig_a", up_a, down_a)
+    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("migration a failed");
-    run_migration(&session, &ks, "mig_b", up_b, down_b)
+    run_migration(&session, &ks, "mig_b", up_b, down_b, "source_mig_b")
         .await
         .expect("migration b failed");
 
@@ -71,12 +71,12 @@ async fn migrate_runs_pending_migrations_expect_ok(#[future(awt)] prepared_sessi
 async fn migrate_skips_already_recorded_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
     // Given
     let (session, ks) = prepared_session;
-    run_migration(&session, &ks, "mig_a", up_a, down_a)
+    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("first run failed");
 
     // When
-    run_migration(&session, &ks, "mig_a", up_a, down_a)
+    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("second run should be a no-op");
 
@@ -89,12 +89,34 @@ async fn migrate_skips_already_recorded_expect_ok(#[future(awt)] prepared_sessio
 
 #[rstest]
 #[tokio::test]
+async fn migrate_errors_on_checksum_mismatch_expect_checksum_mismatch(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given: migration applied with original source
+    let (session, ks) = prepared_session;
+    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_v1")
+        .await
+        .expect("first run failed");
+
+    // When: re-run with different source (simulates editing an applied migration file)
+    let result = run_migration(&session, &ks, "mig_a", up_a, down_a, "source_v2").await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::ChecksumMismatch(_))),
+        "expected ChecksumMismatch, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
 async fn migrate_rollback_on_failure_expect_error(#[future(awt)] prepared_session: (Session, String)) {
     // Given
     let (session, ks) = prepared_session;
 
     // When
-    let result = run_migration(&session, &ks, "mig_fail", up_fail, down_fail_tracker).await;
+    let result = run_migration(&session, &ks, "mig_fail", up_fail, down_fail_tracker, "source_mig_fail").await;
 
     // Then
     assert!(result.is_err(), "expected migration to fail");
@@ -123,7 +145,7 @@ async fn migrate_rollback_down_also_fails_expect_error(#[future(awt)] prepared_s
     let (session, ks) = prepared_session;
 
     // When
-    let result = run_migration(&session, &ks, "mig_double_fail", up_fail, down_fail).await;
+    let result = run_migration(&session, &ks, "mig_double_fail", up_fail, down_fail, "source_mig_double_fail").await;
 
     // Then
     assert!(

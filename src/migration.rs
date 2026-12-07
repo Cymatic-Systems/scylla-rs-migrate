@@ -7,8 +7,7 @@ use crate::{metadata, metadata::migration_errors::MigrationError};
 ///
 /// Calls `setup::execute` to ensure the metadata keyspace and tables exist, acquires
 /// the CAS lock, invokes `migrate_all_fn`, updates the stored schema version, and
-/// releases the lock. If the lock cannot be acquired, returns `Ok(())` without running
-/// migrations (another node holds the lock).
+/// releases the lock. If the lock cannot be acquired, returns `Err(LockNotAcquired)`.
 ///
 /// # Errors
 ///
@@ -26,7 +25,9 @@ where
 {
     metadata::setup::execute(session, keyspace).await?;
 
-    let Some(lock) = metadata::common::lock_schema_updates(session, keyspace, schema_lock_timeout).await? else {
+    let Some(lock) =
+        metadata::common::lock_schema_updates(session, keyspace, schema_lock_timeout).await?
+    else {
         return Err(MigrationError::LockNotAcquired);
     };
 
@@ -45,12 +46,18 @@ where
 
 /// Runs a single migration's `up` function and records it on success.
 ///
+/// `source` is the raw source text of the migration file (embed via `include_str!`). Its
+/// SHA-256 checksum is stored on first apply and verified on every subsequent run.
+/// A mismatch means the file was edited after the migration was applied and returns
+/// `Err(ChecksumMismatch)`.
+///
 /// If `up` fails, calls `down` to roll back and returns the original error.
 ///
 /// # Errors
 ///
 /// Returns `Err` if `up` fails (after attempting rollback via `down`), if `down` itself
-/// fails, or if recording the successful migration fails.
+/// fails, if recording the successful migration fails, or if the stored checksum does not
+/// match the current source.
 pub async fn run_migration<
     'a,
     T1: Future<Output = Result<(), MigrationError>> + 'a,
@@ -61,28 +68,79 @@ pub async fn run_migration<
     tag: &str,
     up: fn(&'a Session) -> T1,
     down: fn(&'a Session) -> T2,
+    source: &str,
 ) -> Result<(), MigrationError> {
-    let done = metadata::common::get_executed_migrations(session, keyspace).await?;
-    if done.contains(tag) {
+    let checksum = compute_checksum(source);
+    let state = metadata::common::fetch_migration_state(session, keyspace, tag).await?;
+
+    if let Some(stored_checksum) = state {
+        if let Some(stored) = stored_checksum {
+            if stored != checksum {
+                return Err(MigrationError::ChecksumMismatch(tag.to_owned()));
+            }
+        }
         log::debug!("Migration {} already recorded, skipping", tag);
         return Ok(());
     }
+
     log::info!("Running migration {}", tag);
     match up(session).await {
         Err(err) => {
-            log::error!(
-                "Rolling back migration {} due to an error: {}",
-                tag,
-                err
-            );
+            log::error!("Rolling back migration {} due to an error: {}", tag, err);
             down(session).await?;
             Err(err)
         }
         Ok(..) => {
-            metadata::common::add_successful_migration(session, keyspace, tag).await?;
+            metadata::common::add_successful_migration(session, keyspace, tag, &checksum).await?;
             Ok(())
         }
     }
+}
+
+/// Computes a SHA-256 hash of the migration source, normalized through the Rust token stream.
+///
+/// Parsing the source as a `TokenStream` strips comments and collapses all whitespace, so
+/// `rustfmt` runs and comment edits do not change the stored checksum. Only real code changes
+/// (different CQL literals, altered logic, renamed identifiers) produce a new hash.
+/// Falls back to hashing the raw bytes if the source cannot be tokenized.
+fn compute_checksum(source: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+
+    let normalised = source
+        .parse::<proc_macro2::TokenStream>()
+        .map_or_else(|_| source.to_owned(), |ts| ts.to_string());
+
+    let hash = Sha256::digest(normalised.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in &hash {
+        write!(out, "{byte:02x}").expect("writing to String is infallible");
+    }
+    out
+}
+
+/// Updates the stored checksum for `tag` to match the current `source`.
+///
+/// Use this after intentionally modifying an already-applied migration file. The new checksum
+/// is computed from the normalized token stream of `source`, matching the behavior of
+/// `run_migration`.
+///
+/// # Errors
+///
+/// Returns `Err(MigrationNotFound)` if the migration has not been applied, or any database
+/// error encountered while reading or writing the metadata table.
+pub async fn revalidate_migration(
+    session: &Session,
+    keyspace: &str,
+    tag: &str,
+    source: &str,
+) -> Result<(), MigrationError> {
+    let state = metadata::common::fetch_migration_state(session, keyspace, tag).await?;
+    if state.is_none() {
+        return Err(MigrationError::MigrationNotFound(tag.to_owned()));
+    }
+    let checksum = compute_checksum(source);
+    metadata::common::update_migration_checksum(session, keyspace, tag, &checksum).await
 }
 
 fn split_statements(cql: &str) -> impl Iterator<Item = &str> {
@@ -113,7 +171,10 @@ mod tests {
 
     #[test]
     fn split_two_statements() {
-        let stmts: Vec<_> = split_statements("CREATE TABLE t1 (id uuid PRIMARY KEY); CREATE TABLE t2 (id uuid PRIMARY KEY)").collect();
+        let stmts: Vec<_> = split_statements(
+            "CREATE TABLE t1 (id uuid PRIMARY KEY); CREATE TABLE t2 (id uuid PRIMARY KEY)",
+        )
+        .collect();
         assert_eq!(stmts.len(), 2);
         assert_eq!(stmts[0], "CREATE TABLE t1 (id uuid PRIMARY KEY)");
         assert_eq!(stmts[1], "CREATE TABLE t2 (id uuid PRIMARY KEY)");

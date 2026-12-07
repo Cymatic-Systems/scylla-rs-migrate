@@ -1,0 +1,149 @@
+//! # Safety mechanisms
+//!
+//! [`migrate`][crate::migrate] coordinates three independent safety checks before and
+//! during a migration run. Each is designed to catch a different class of problem.
+//!
+//! ## Distributed lock
+//!
+//! Before running any migrations, `migrate` acquires a CAS (compare-and-swap) lock stored
+//! in `scylla_rs_migrate.migrations_metadata`. The lock prevents concurrent migration runs
+//! when multiple application instances start simultaneously — a common situation in rolling
+//! deploys.
+//!
+//! **How it works:**
+//!
+//! 1. A fresh UUID is generated and written with LWT:
+//!    `SET locked_by = <uuid> WHERE ks = ? IF locked_by = NULL`.
+//! 2. If the write succeeds (the IF condition was true), the lock is held.
+//! 3. If the write fails, another instance holds the lock and
+//!    [`migrate`][crate::migrate] returns
+//!    [`MigrationError::LockNotAcquired`][crate::MigrationError::LockNotAcquired]
+//!    immediately.
+//! 4. After migrations complete (or on any error), the lock is released with another LWT:
+//!    `SET locked_by = NULL WHERE ks = ? IF locked_by = <uuid>`.
+//!
+//! **Lock TTL:** The lock row has a TTL equal to the `schema_lock_timeout` argument passed
+//! to `migrate`. If the lock holder crashes, the TTL ensures the lock eventually expires
+//! and the next instance can proceed. Set the TTL generously — longer than your longest
+//! expected migration run.
+//!
+//! **Caveat — slow holder:** If the lock holder is simply slow (not crashed), the TTL may
+//! expire before it finishes. Another instance will then acquire the lock and both could
+//! run migrations concurrently. Set the TTL to a value that makes this scenario
+//! practically impossible for your workload.
+//!
+//! **What to do on `LockNotAcquired`:** Another instance is currently running migrations.
+//! The standard pattern is to wait and retry, or to skip migration and start serving (if
+//! you can guarantee another instance will complete the run):
+//!
+//! ```rust,ignore
+//! loop {
+//!     match migrate(&session, keyspace, 300, migrations::migrate_all).await {
+//!         Ok(()) => break,
+//!         Err(MigrationError::LockNotAcquired) => {
+//!             tokio::time::sleep(Duration::from_secs(5)).await;
+//!         }
+//!         Err(e) => return Err(e),
+//!     }
+//! }
+//! ```
+//!
+//! ## Schema hash
+//!
+//! After acquiring the lock, `migrate` computes a SHA-256 hash of the current keyspace
+//! schema (all tables, views, types, indexes, functions, and aggregates from
+//! `system_schema`) and compares it against the hash stored after the previous successful
+//! run. A mismatch returns
+//! [`MigrationError::SchemaMismatch`][crate::MigrationError::SchemaMismatch] and
+//! migrations do not run.
+//!
+//! **Purpose:** detect schema changes made outside the migration system. If a developer
+//! runs manual DDL against the database, the hash will not match and the next migration
+//! run will abort. This prevents the migration history from diverging silently from the
+//! actual database state.
+//!
+//! **Common causes of `SchemaMismatch`:**
+//!
+//! - A developer ran manual DDL (`CREATE TABLE`, `ALTER TABLE`, etc.) directly against the
+//!   database.
+//! - Another tool modified the keyspace.
+//! - A previous migration run was interrupted after DDL executed but before the hash was
+//!   recorded (e.g. the process was killed). The migrations are not recorded either, so
+//!   re-running will attempt them again.
+//!
+//! **Responding to `SchemaMismatch`:** Identify what changed outside the migration system.
+//! You have two options:
+//!
+//! - **Revert the change** — undo the out-of-band DDL so the schema matches the stored
+//!   hash again. `migrate` will then proceed normally on the next run.
+//! - **Accept the change as the new baseline** — manually update the stored schema version
+//!   to match the current schema. This requires computing the schema UUID that the library
+//!   uses internally, which is not currently exposed through a public API or CLI command.
+//!   For now, the safest path is always to revert the out-of-band change and re-apply it
+//!   as a proper migration.
+//!
+//! **Caveat — timing window:** The schema check runs once after lock acquisition. If
+//! another process makes a schema change between the check and when a migration's DDL
+//! executes, that change will not be detected during this run. The next run will detect it.
+//!
+//! ## Automatic rollback
+//!
+//! If a migration's `up` function returns an error, `migrate_all` immediately calls `down`
+//! on the same migration before propagating the error. The migration is not recorded in
+//! the metadata table, so the next run will attempt it again.
+//!
+//! **If `down` also fails:** the error from `down` is returned and the original error from
+//! `up` is lost. Log errors from `up` before returning them if you need to preserve them
+//! for diagnostics.
+//!
+//! **DDL is not transactional:** ScyllaDB and Cassandra do not support transactional DDL.
+//! If `up` runs three `CREATE TABLE` statements and the third fails, the first two tables
+//! already exist. `down` must explicitly undo them. Write `down` defensively:
+//!
+//! ```rust,ignore
+//! pub async fn down(session: &Session) -> Result<(), MigrationError> {
+//!     execute_statements(
+//!         session,
+//!         "DROP TABLE IF EXISTS table_c;
+//!          DROP TABLE IF EXISTS table_b;
+//!          DROP TABLE IF EXISTS table_a",
+//!     )
+//!     .await
+//! }
+//! ```
+//!
+//! Reverse order matters: if `table_b` has a secondary index on `table_a`, dropping
+//! `table_a` first may fail.
+//!
+//! **Failed migrations are retried:** Because a failed migration is never recorded,
+//! subsequent calls to `migrate` will attempt it again from the start. If `down` cleaned
+//! up successfully, the retry starts from a clean state. If `down` itself failed and left
+//! partial state, the retry's `up` may also fail — write `up` idempotently where possible
+//! (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, etc.).
+//!
+//! ## Metadata storage and replication
+//!
+//! All migration metadata is stored in the `scylla_rs_migrate` keyspace, separate from
+//! your application keyspace. Two tables are used:
+//!
+//! | Table | Purpose |
+//! |---|---|
+//! | `scylla_rs_migrate.migrations` | One row per applied migration per keyspace: `(ks, name, checksum)` |
+//! | `scylla_rs_migrate.migrations_metadata` | One row per managed keyspace: `(ks, schema_version, locked_by)` |
+//!
+//! **Replication:** Both tables are created with `SimpleStrategy, replication_factor = 1`.
+//! For multi-node production clusters this means metadata lives on a single replica. If
+//! that node is unavailable, `migrate` will fail. After first run, consider manually
+//! altering replication to match your cluster's topology:
+//!
+//! ```cql
+//! ALTER KEYSPACE scylla_rs_migrate
+//!     WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 3};
+//! ```
+//!
+//! **Consistency:** Lock operations and schema version reads/writes use `Consistency::Quorum`.
+//! Migration execution uses whatever consistency the passed [`Session`][crate::Session] is
+//! configured with.
+//!
+//! **Keyspace isolation:** Each managed keyspace has its own row in both tables. Lock
+//! acquisition for keyspace A does not affect keyspace B.

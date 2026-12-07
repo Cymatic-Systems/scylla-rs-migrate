@@ -1,0 +1,121 @@
+//! # Error reference
+//!
+//! All fallible operations in this library return
+//! [`MigrationError`][crate::MigrationError]. This page describes every variant: what
+//! triggers it and how to respond.
+//!
+//! No variant is recoverable within a single `migrate` call — all are fatal to the
+//! migration run. The calling application should decide whether to retry or abort startup.
+//!
+//! ## `LockNotAcquired`
+//!
+//! Another application instance holds the distributed migration lock.
+//!
+//! **Cause:** Two instances called [`migrate`][crate::migrate] at the same time (e.g. a
+//! rolling deploy) and this instance lost the CAS race.
+//!
+//! **Response:** Wait and retry, or assume the other instance will complete the run and
+//! proceed without migrating. See [`guide::safety`][super::safety] for a retry example.
+//!
+//! ## `SchemaMismatch`
+//!
+//! The live keyspace schema differs from the hash stored after the last migration run.
+//!
+//! **Cause:** Schema was changed outside the migration system (manual DDL, another tool)
+//! since the last run. Can also occur if a previous run was interrupted after DDL executed
+//! but before the hash was updated.
+//!
+//! **Response:** Identify the out-of-band change. If it is intentional and correct, reseed
+//! the stored hash by running migrations against a database in the intended state, or
+//! update `scylla_rs_migrate.migrations_metadata` manually. See
+//! [`guide::safety`][super::safety].
+//!
+//! ## `ChecksumMismatch(tag)`
+//!
+//! The source of migration `tag` has changed since it was applied.
+//!
+//! **Cause:** The migration file was edited after the migration ran. The hash embedded in
+//! the current binary does not match the hash stored in the database.
+//!
+//! **Response:** Determine whether the change was intentional. If cosmetic, use
+//! `scylla-rs-migrate revalidate`. If semantic, write a new migration instead. See
+//! [`guide::migration_integrity`][super::migration_integrity].
+//!
+//! ## `MigrationNotFound(tag)`
+//!
+//! A revalidation was attempted for a migration that has never been applied.
+//!
+//! **Cause:** `scylla-rs-migrate revalidate <name>` was called but `name` has no row in
+//! `scylla_rs_migrate.migrations` for the given keyspace.
+//!
+//! **Response:** Verify the migration name and keyspace are correct. Revalidation cannot
+//! create new migration records.
+//!
+//! ## `QueryError`
+//!
+//! A CQL statement failed to execute.
+//!
+//! **Cause:** Any error returned by `session.query_unpaged()` or `session.execute()`.
+//! Common causes: syntax error in a CQL statement, table or column does not exist,
+//! type mismatch in a bound parameter.
+//!
+//! **Response:** Inspect the inner [`ExecutionError`][scylla::errors::ExecutionError] for
+//! the specific CQL error. Fix the migration's `up` or `down` function.
+//!
+//! ## `PrepareError`
+//!
+//! A CQL statement failed to prepare.
+//!
+//! **Cause:** This most commonly comes from the library's own internal metadata queries
+//! (which use prepared statements internally). Common causes: connectivity issues,
+//! permissions preventing access to the `scylla_rs_migrate` keyspace, or the metadata
+//! tables being in an unexpected state.
+//!
+//! If you are calling `session.prepare()` directly inside your own `up`/`down` functions,
+//! note that DDL statements (`CREATE TABLE`, `ALTER TABLE`, etc.) should not be prepared —
+//! use `session.query_unpaged()` or [`execute_statements`][crate::execute_statements]
+//! instead.
+//!
+//! ## `KeyspaceNotFound`
+//!
+//! The keyspace passed to `migrate` does not appear in `system_schema.keyspaces`.
+//!
+//! **Cause:** This should not normally occur because `migrate` creates the keyspace via
+//! `CREATE KEYSPACE IF NOT EXISTS` during setup. If it does occur, it indicates a
+//! permissions issue or a race with another operation that dropped the keyspace.
+//!
+//! ## `InvalidMigrationData`
+//!
+//! A metadata table row is missing or malformed.
+//!
+//! **Cause:** The `scylla_rs_migrate.migrations_metadata` row for the keyspace is absent
+//! or a column returned an unexpected type. This can occur if the metadata tables are
+//! modified manually or if two instances race during initial setup.
+//!
+//! ## `InvalidSchemaUuid`
+//!
+//! The schema hash could not be converted to a UUID.
+//!
+//! **Cause:** Internal error. The first 16 bytes of a SHA-256 hash are used to construct
+//! a UUID; this conversion should never fail. If you encounter this error, please report
+//! it as a bug.
+//!
+//! ## `UnableToSerializeSchema`
+//!
+//! The schema data returned from `system_schema` could not be serialised to JSON.
+//!
+//! **Cause:** Internal error during schema hash computation. If you encounter this, please
+//! report it as a bug.
+//!
+//! ## Driver errors (`NewSessionError`, `UseKeyspaceError`, `MetadataError`, `IntoRowsResultError`, `RowsError`, `MaybeFirstRowError`)
+//!
+//! These wrap errors from the underlying Scylla driver. Common causes:
+//!
+//! - `NewSessionError`: could not connect to any node at the given URI. Check the address
+//!   and that the node is reachable.
+//! - `UseKeyspaceError`: the `USE <keyspace>` statement failed. Check permissions.
+//! - `MetadataError`: the driver failed to fetch or parse cluster metadata from
+//!   `system_schema`. Can occur transiently during node restarts.
+//! - `IntoRowsResultError` / `RowsError` / `MaybeFirstRowError`: unexpected result shape
+//!   from a metadata query. Likely caused by a schema mismatch between the driver and
+//!   cluster, or by manual modification of the metadata tables.

@@ -21,13 +21,23 @@ pub async fn execute(session: &Session, keyspace: &str) -> Result<(), MigrationE
     let create_migrations = session
         .prepare(format!(
             "CREATE TABLE IF NOT EXISTS {METADATA_KEYSPACE}.migrations (
-                ks   text,
-                name text,
+                ks       text,
+                name     text,
+                checksum text,
                 PRIMARY KEY (ks, name)
             );"
         ))
         .await?;
     session.execute(&create_migrations, ()).await?;
+
+    // Add checksum column to tables created before this column was introduced
+    session
+        .query_unpaged(
+            format!("ALTER TABLE {METADATA_KEYSPACE}.migrations ADD checksum text"),
+            (),
+        )
+        .await
+        .ok();
 
     // keyspace-scoped schema version + lock
     let create_metadata = session

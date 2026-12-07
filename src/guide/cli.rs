@@ -1,0 +1,129 @@
+//! # CLI reference
+//!
+//! The `scylla-rs-migrate` CLI tool provides commands for scaffolding migrations,
+//! triggering a migration run, and revalidating checksums.
+//!
+//! ## Installation
+//!
+//! ```bash
+//! cargo install scylla-rs-migrate --features cli
+//! ```
+//!
+//! ## `add` — scaffold a new migration file
+//!
+//! ```bash
+//! scylla-rs-migrate add <name> [--path <dir>]
+//! ```
+//!
+//! Creates a timestamped migration file and, if `mod.rs` uses explicit list mode, inserts
+//! the new entry in sorted order.
+//!
+//! **Example:**
+//!
+//! ```bash
+//! scylla-rs-migrate add create_users
+//! # Created src/migrations/v202411201530_create_users.rs
+//! # Updated src/migrations/mod.rs (added v202411201530_create_users)
+//! ```
+//!
+//! The generated file contains `up` and `down` stubs:
+//!
+//! ```rust,ignore
+//! use scylla_rs_migrate::{MigrationError, Session};
+//!
+//! pub async fn up(_session: &Session) -> Result<(), MigrationError> {
+//!     Ok(())
+//! }
+//!
+//! pub async fn down(_session: &Session) -> Result<(), MigrationError> {
+//!     Ok(())
+//! }
+//! ```
+//!
+//! **Options:**
+//!
+//! | Flag | Default | Description |
+//! |---|---|---|
+//! | `--path <dir>` | `src/migrations` | Directory to create the file in |
+//!
+//! **Behaviour with `mod.rs`:**
+//!
+//! - **Explicit list mode** (`define_migrations![...]`): the new module name is inserted in
+//!   lexicographic sort order. The existing list is preserved; only the new entry is added.
+//! - **Discovery mode** (`define_migrations!("...")`): the file is created but `mod.rs` is
+//!   not modified. A note is printed explaining that the file will be picked up on the next
+//!   clean build (or with a `build.rs`; see [`guide::incremental_builds`][super::incremental_builds]).
+//! - **No `mod.rs`**: the file is created and nothing else happens.
+//! - **Multiple `define_migrations!` invocations**: error; the file is created but `mod.rs`
+//!   is not modified.
+//!
+//! ## `run` — run pending migrations
+//!
+//! ```bash
+//! scylla-rs-migrate run [--uri <uri>] --keyspace <ks> [--user <u>] [--password <p>] [--bin <name>]
+//! ```
+//!
+//! Invokes `cargo run --bin <bin> --` with connection details passed as environment
+//! variables. Requires a migration binary in your project (see
+//! [`guide::getting_started`][super::getting_started]).
+//!
+//! **Example:**
+//!
+//! ```bash
+//! scylla-rs-migrate run --keyspace my_app
+//! scylla-rs-migrate run --keyspace my_app --uri scylla.internal:9042 --user admin --password secret
+//! ```
+//!
+//! All flags accept environment variables as alternatives:
+//!
+//! | Flag | Environment variable | Default |
+//! |---|---|---|
+//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
+//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
+//! | `--user` | `SCYLLA_USER` | (none) |
+//! | `--password` | `SCYLLA_PASSWORD` | (none) |
+//! | `--bin` | | `migrate` |
+//!
+//! The `run` command is a thin wrapper; the actual migration logic runs inside your
+//! project's binary. Exit codes from the binary are forwarded.
+//!
+//! ## `revalidate` — update checksum after an intentional change
+//!
+//! ```bash
+//! scylla-rs-migrate revalidate <name> [--uri <uri>] --keyspace <ks> [--path <dir>]
+//! ```
+//!
+//! Reads a migration source file from disk, recomputes its checksum (identical to what
+//! `run_migration` does at startup), and overwrites the stored value in the database.
+//!
+//! Use this after a **cosmetic-only** edit to an already-applied migration: reformatting,
+//! restructuring that does not change behaviour, or fixing a typo in a comment. See
+//! [`guide::migration_integrity`][super::migration_integrity] for guidance on when
+//! revalidating is and is not appropriate.
+//!
+//! **Example:**
+//!
+//! ```bash
+//! scylla-rs-migrate revalidate v202411201530_create_users \
+//!     --keyspace my_app \
+//!     --uri localhost:9042
+//! ```
+//!
+//! This command connects directly to the database (unlike `run`, it does not invoke
+//! `cargo run`). The migration file is read from `--path / <name>.rs`.
+//!
+//! **Options:**
+//!
+//! | Flag | Environment variable | Default |
+//! |---|---|---|
+//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
+//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
+//! | `--user` | `SCYLLA_USER` | (none) |
+//! | `--password` | `SCYLLA_PASSWORD` | (none) |
+//! | `--path` | | `src/migrations` |
+//!
+//! **Error conditions:**
+//!
+//! - `MigrationNotFound`: the named migration has never been applied to this keyspace.
+//!   `revalidate` will not create a record for a migration that was never run.
+//! - File not found: if `<path>/<name>.rs` does not exist, the command exits with code 1.
