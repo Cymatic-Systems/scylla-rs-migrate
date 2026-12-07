@@ -2,7 +2,7 @@ mod helpers;
 
 use helpers::{bare_session, prepared_session};
 use rstest::rstest;
-use scylla_rs_migrate::{metadata, run_migration, MigrationError, Session};
+use scylla_rs_migrate::{check_missing_migrations, metadata, run_migration, MigrationError, Session};
 
 async fn up_a(session: &Session) -> Result<(), MigrationError> {
     scylla_rs_migrate::execute_statements(
@@ -153,6 +153,45 @@ async fn migrate_rollback_down_also_fails_expect_error(#[future(awt)] prepared_s
         "expected down's error to be propagated, got {:?}",
         result
     );
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_errors_on_missing_migration_expect_missing_migration(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given: "mig_a" is applied, but the binary only declares "mig_b"
+    let (session, ks) = prepared_session;
+    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
+        .await
+        .expect("setup failed");
+
+    // When
+    let result = check_missing_migrations(&session, &ks, &["mig_b"]).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::MissingMigration(_))),
+        "expected MissingMigration, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_no_error_when_all_applied_migrations_are_known(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given
+    let (session, ks) = prepared_session;
+    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
+        .await
+        .expect("setup failed");
+
+    // When / Then: known_tags includes every applied migration
+    check_missing_migrations(&session, &ks, &["mig_a", "mig_b"])
+        .await
+        .expect("should not error when all applied migrations are known");
 }
 
 #[rstest]

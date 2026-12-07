@@ -57,5 +57,5 @@ pub use eachmodule::define_migrations;
 pub use eachmodule::template;
 pub use metadata::migration_errors::MigrationError;
 pub use metadata::METADATA_KEYSPACE;
-pub use migration::{compute_checksum, execute_statements, migrate, revalidate_migration, run_migration};
+pub use migration::{check_missing_migrations, compute_checksum, execute_statements, migrate, revalidate_migration, run_migration};
 pub use scylla_session_wrapper::Session;

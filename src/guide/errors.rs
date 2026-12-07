@@ -41,6 +41,26 @@
 //! `scylla-rs-migrate revalidate`. If semantic, write a new migration instead. See
 //! [`guide::migration_integrity`][super::migration_integrity].
 //!
+//! ## `MissingMigration(tag)`
+//!
+//! A migration recorded in the database has no corresponding entry in the current binary.
+//!
+//! **Cause:** A migration file was renamed or deleted after the migration was applied.
+//! Because [`define_migrations!`][crate::define_migrations] generates a fixed list of tags
+//! at compile time, any tag present in the database but absent from the binary triggers this
+//! error. The check runs at the start of the generated `migrate_all`, before any `up`
+//! function executes.
+//!
+//! **Response:** Identify the migration that was removed or renamed.
+//!
+//! - **Renamed:** add the original name back (or update the stored tag in the database to
+//!   match the new name). Migration tags are identifiers, not display strings — changing
+//!   the filename is a rename.
+//! - **Deleted:** if the migration has been applied to production databases, it cannot
+//!   simply be removed. Write a new migration that undoes the original one, or manually
+//!   remove the row from `scylla_rs_migrate.migrations` if you are certain the schema
+//!   change has been reverted by other means.
+//!
 //! ## `OutOfOrder { tag, applied_after }`
 //!
 //! A migration that sorts earlier in the sequence was run after one that sorts later.

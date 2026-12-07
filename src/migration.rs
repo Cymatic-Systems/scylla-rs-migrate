@@ -163,6 +163,30 @@ pub async fn revalidate_migration(
     metadata::common::update_migration_checksum(session, keyspace, tag, &checksum).await
 }
 
+/// Verifies that every migration recorded in the database is present in `known_tags`.
+///
+/// Called at the start of the generated `migrate_all` function with the full slice of
+/// compiled-in migration tags. If any applied migration is absent from `known_tags`, returns
+/// `Err(MissingMigration)` before any `up` function executes.
+///
+/// # Errors
+///
+/// Returns `Err(MissingMigration(tag))` for the first applied migration whose tag is not
+/// found in `known_tags`, or any database error encountered while fetching applied migrations.
+pub async fn check_missing_migrations(
+    session: &Session,
+    keyspace: &str,
+    known_tags: &[&str],
+) -> Result<(), MigrationError> {
+    let applied = metadata::common::get_executed_migrations(session, keyspace).await?;
+    for tag in &applied {
+        if !known_tags.contains(&tag.as_str()) {
+            return Err(MigrationError::MissingMigration(tag.clone()));
+        }
+    }
+    Ok(())
+}
+
 fn split_statements(cql: &str) -> impl Iterator<Item = &str> {
     cql.split(';').map(str::trim).filter(|s| !s.is_empty())
 }

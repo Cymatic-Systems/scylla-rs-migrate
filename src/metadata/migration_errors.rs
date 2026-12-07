@@ -54,6 +54,9 @@ pub enum MigrationError {
     #[error("Migration '{tag}' was inserted out of order: '{applied_after}' has already been applied")]
     OutOfOrder { tag: String, applied_after: String },
 
+    #[error("Migration '{0}' was applied to this keyspace but is not present in the current binary; it may have been renamed or deleted")]
+    MissingMigration(String),
+
     #[error("Error serializing schema: {0}")]
     UnableToSerializeSchema(serde_json::Error),
 }

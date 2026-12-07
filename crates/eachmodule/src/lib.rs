@@ -95,6 +95,12 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
         ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {\n",
     );
 
+    let tags: Vec<String> = entries.iter().map(|(_, m)| format!("\"{m}\"")).collect();
+    code.push_str(&format!(
+        "::scylla_rs_migrate::check_missing_migrations(session, keyspace, &[{}]).await?;\n",
+        tags.join(", ")
+    ));
+
     for (stem, module_name) in entries {
         code.push_str(&format!(
             "::scylla_rs_migrate::run_migration(session, keyspace, \"{module_name}\", {module_name}::up, {module_name}::down, include_str!(\"{stem}.rs\")).await?;\n"
@@ -122,6 +128,12 @@ fn generate_code_explicit(module_names: &[String]) -> TokenStream {
             keyspace: &str, \
         ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {\n",
     );
+
+    let tags: Vec<String> = module_names.iter().map(|n| format!("\"{n}\"")).collect();
+    code.push_str(&format!(
+        "::scylla_rs_migrate::check_missing_migrations(session, keyspace, &[{}]).await?;\n",
+        tags.join(", ")
+    ));
 
     for name in module_names {
         code.push_str(&format!(
