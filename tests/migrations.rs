@@ -2,7 +2,7 @@ mod helpers;
 
 use helpers::{bare_session, prepared_session};
 use rstest::rstest;
-use scylla_rs_migrate::{check_missing_migrations, metadata, run_migration, MigrationError, Session};
+use scylla_rs_migrate::{check_missing_migrations, metadata, run_migration, MigrationError, Session, METADATA_KEYSPACE};
 
 async fn up_a(session: &Session) -> Result<(), MigrationError> {
     scylla_rs_migrate::execute_statements(
@@ -51,15 +51,15 @@ async fn migrate_runs_pending_migrations_expect_ok(#[future(awt)] prepared_sessi
     let (session, ks) = prepared_session;
 
     // When
-    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("migration a failed");
-    run_migration(&session, &ks, "mig_b", up_b, down_b, "source_mig_b")
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_b", up_b, down_b, "source_mig_b")
         .await
         .expect("migration b failed");
 
     // Then
-    let done = metadata::common::get_executed_migrations(&session, &ks)
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
         .await
         .expect("failed to fetch executed migrations");
     assert!(done.contains("mig_a"));
@@ -71,17 +71,17 @@ async fn migrate_runs_pending_migrations_expect_ok(#[future(awt)] prepared_sessi
 async fn migrate_skips_already_recorded_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
     // Given
     let (session, ks) = prepared_session;
-    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("first run failed");
 
     // When
-    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("second run should be a no-op");
 
     // Then
-    let done = metadata::common::get_executed_migrations(&session, &ks)
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
         .await
         .expect("failed to fetch executed migrations");
     assert_eq!(done.len(), 1, "migration should not be recorded twice");
@@ -94,12 +94,12 @@ async fn migrate_errors_on_checksum_mismatch_expect_checksum_mismatch(
 ) {
     // Given: migration applied with original source
     let (session, ks) = prepared_session;
-    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_v1")
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_v1")
         .await
         .expect("first run failed");
 
     // When: re-run with different source (simulates editing an applied migration file)
-    let result = run_migration(&session, &ks, "mig_a", up_a, down_a, "source_v2").await;
+    let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_v2").await;
 
     // Then
     assert!(
@@ -111,63 +111,17 @@ async fn migrate_errors_on_checksum_mismatch_expect_checksum_mismatch(
 
 #[rstest]
 #[tokio::test]
-async fn migrate_rollback_on_failure_expect_error(#[future(awt)] prepared_session: (Session, String)) {
-    // Given
-    let (session, ks) = prepared_session;
-
-    // When
-    let result = run_migration(&session, &ks, "mig_fail", up_fail, down_fail_tracker, "source_mig_fail").await;
-
-    // Then
-    assert!(result.is_err(), "expected migration to fail");
-    session
-        .query_unpaged(
-            format!("SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'rollback_sentinel'"),
-            &[],
-        )
-        .await
-        .expect("query failed")
-        .into_rows_result()
-        .expect("expected rows result")
-        .maybe_first_row::<(String,)>()
-        .expect("failed to get row")
-        .expect("rollback_sentinel not found, down was not called");
-    let done = metadata::common::get_executed_migrations(&session, &ks)
-        .await
-        .expect("failed to fetch executed migrations");
-    assert!(!done.contains("mig_fail"));
-}
-
-#[rstest]
-#[tokio::test]
-async fn migrate_rollback_down_also_fails_expect_error(#[future(awt)] prepared_session: (Session, String)) {
-    // Given
-    let (session, ks) = prepared_session;
-
-    // When
-    let result = run_migration(&session, &ks, "mig_double_fail", up_fail, down_fail, "source_mig_double_fail").await;
-
-    // Then
-    assert!(
-        matches!(result, Err(MigrationError::InvalidMigrationData)),
-        "expected down's error to be propagated, got {:?}",
-        result
-    );
-}
-
-#[rstest]
-#[tokio::test]
 async fn migrate_errors_on_missing_migration_expect_missing_migration(
     #[future(awt)] prepared_session: (Session, String),
 ) {
     // Given: "mig_a" is applied, but the binary only declares "mig_b"
     let (session, ks) = prepared_session;
-    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("setup failed");
 
     // When
-    let result = check_missing_migrations(&session, &ks, &["mig_b"]).await;
+    let result = check_missing_migrations(&session, &ks, METADATA_KEYSPACE, &["mig_b"]).await;
 
     // Then
     assert!(
@@ -184,12 +138,12 @@ async fn migrate_no_error_when_all_applied_migrations_are_known(
 ) {
     // Given
     let (session, ks) = prepared_session;
-    run_migration(&session, &ks, "mig_a", up_a, down_a, "source_mig_a")
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("setup failed");
 
     // When / Then: known_tags includes every applied migration
-    check_missing_migrations(&session, &ks, &["mig_a", "mig_b"])
+    check_missing_migrations(&session, &ks, METADATA_KEYSPACE, &["mig_a", "mig_b"])
         .await
         .expect("should not error when all applied migrations are known");
 }
@@ -201,17 +155,63 @@ async fn migrate_errors_on_out_of_order_expect_out_of_order(
 ) {
     // Given: "z_mig" is applied first (sorts last lexicographically)
     let (session, ks) = prepared_session;
-    run_migration(&session, &ks, "z_mig", up_b, down_b, "source_z_mig")
+    run_migration(&session, &ks, METADATA_KEYSPACE, "z_mig", up_b, down_b, "source_z_mig")
         .await
         .expect("z_mig setup failed");
 
     // When: attempt to run "a_mig" which sorts before "z_mig"
-    let result = run_migration(&session, &ks, "a_mig", up_a, down_a, "source_a_mig").await;
+    let result = run_migration(&session, &ks, METADATA_KEYSPACE, "a_mig", up_a, down_a, "source_a_mig").await;
 
     // Then
     assert!(
         matches!(result, Err(MigrationError::OutOfOrder { .. })),
         "expected OutOfOrder, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_rollback_on_failure_expect_error(#[future(awt)] prepared_session: (Session, String)) {
+    // Given
+    let (session, ks) = prepared_session;
+
+    // When
+    let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", up_fail, down_fail_tracker, "source_mig_fail").await;
+
+    // Then
+    assert!(result.is_err(), "expected migration to fail");
+    session
+        .query_unpaged(
+            format!("SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'rollback_sentinel'"),
+            &[],
+        )
+        .await
+        .expect("query failed")
+        .into_rows_result()
+        .expect("expected rows result")
+        .maybe_first_row::<(String,)>()
+        .expect("failed to get row")
+        .expect("rollback_sentinel not found, down was not called");
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(!done.contains("mig_fail"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_rollback_down_also_fails_expect_error(#[future(awt)] prepared_session: (Session, String)) {
+    // Given
+    let (session, ks) = prepared_session;
+
+    // When
+    let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_double_fail", up_fail, down_fail, "source_mig_double_fail").await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::InvalidMigrationData)),
+        "expected down's error to be propagated, got {:?}",
         result
     );
 }

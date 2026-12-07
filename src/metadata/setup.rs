@@ -1,6 +1,5 @@
 use crate::metadata;
 use crate::metadata::migration_errors::MigrationError;
-use crate::metadata::METADATA_KEYSPACE;
 use crate::scylla_session_wrapper::Session;
 use scylla::statement::Consistency::Quorum;
 
@@ -11,16 +10,20 @@ use scylla::statement::Consistency::Quorum;
 /// # Errors
 ///
 /// Returns `Err` if any keyspace or table creation query fails.
-pub async fn execute(session: &Session, keyspace: &str) -> Result<(), MigrationError> {
+pub async fn execute(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+) -> Result<(), MigrationError> {
     create_keyspace(session, keyspace).await?;
-    create_keyspace(session, METADATA_KEYSPACE).await?;
+    create_keyspace(session, metadata_keyspace).await?;
 
     session.use_keyspace(keyspace, false).await?;
 
     // keyspace-scoped migration log
     let create_migrations = session
         .prepare(format!(
-            "CREATE TABLE IF NOT EXISTS {METADATA_KEYSPACE}.migrations (
+            "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations (
                 ks       text,
                 name     text,
                 checksum text,
@@ -33,7 +36,7 @@ pub async fn execute(session: &Session, keyspace: &str) -> Result<(), MigrationE
     // Add checksum column to tables created before this column was introduced
     session
         .query_unpaged(
-            format!("ALTER TABLE {METADATA_KEYSPACE}.migrations ADD checksum text"),
+            format!("ALTER TABLE {metadata_keyspace}.migrations ADD checksum text"),
             (),
         )
         .await
@@ -42,7 +45,7 @@ pub async fn execute(session: &Session, keyspace: &str) -> Result<(), MigrationE
     // keyspace-scoped schema version + lock
     let create_metadata = session
         .prepare(format!(
-            "CREATE TABLE IF NOT EXISTS {METADATA_KEYSPACE}.migrations_metadata (
+            "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations_metadata (
                 ks             text,
                 schema_version uuid,
                 locked_by      uuid,
@@ -54,7 +57,7 @@ pub async fn execute(session: &Session, keyspace: &str) -> Result<(), MigrationE
 
     let mut seed_metadata = session
         .prepare(format!(
-            "INSERT INTO {METADATA_KEYSPACE}.migrations_metadata (ks, schema_version)
+            "INSERT INTO {metadata_keyspace}.migrations_metadata (ks, schema_version)
              VALUES (?, ?) IF NOT EXISTS;"
         ))
         .await?;

@@ -2,7 +2,6 @@ use std::collections::HashSet;
 
 use crate::metadata::migration_errors::MigrationError;
 use crate::metadata::schema_utils;
-use crate::metadata::METADATA_KEYSPACE;
 use crate::scylla_session_wrapper::Session;
 use scylla::statement::Consistency::Quorum;
 use sha2::{Digest, Sha256};
@@ -48,12 +47,13 @@ pub async fn compute_current_schema_uuid(
 pub async fn check_schema_consistency(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
 ) -> Result<(), MigrationError> {
     let current = compute_current_schema_uuid(session, keyspace).await?;
 
     let mut prepared = session
         .prepare(format!(
-            "SELECT schema_version FROM {METADATA_KEYSPACE}.migrations_metadata WHERE ks = ?"
+            "SELECT schema_version FROM {metadata_keyspace}.migrations_metadata WHERE ks = ?"
         ))
         .await?;
     prepared.set_consistency(Quorum);
@@ -80,12 +80,13 @@ pub async fn check_schema_consistency(
 pub async fn add_successful_migration(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
     tag: &str,
     checksum: &str,
 ) -> Result<(), MigrationError> {
     let prepared = session
         .prepare(format!(
-            "INSERT INTO {METADATA_KEYSPACE}.migrations (ks, name, checksum) VALUES (?, ?, ?)"
+            "INSERT INTO {metadata_keyspace}.migrations (ks, name, checksum) VALUES (?, ?, ?)"
         ))
         .await?;
     session.execute(&prepared, (keyspace, tag, checksum)).await?;
@@ -100,12 +101,13 @@ pub async fn add_successful_migration(
 pub async fn update_migration_checksum(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
     tag: &str,
     checksum: &str,
 ) -> Result<(), MigrationError> {
     let prepared = session
         .prepare(format!(
-            "UPDATE {METADATA_KEYSPACE}.migrations SET checksum = ? WHERE ks = ? AND name = ?"
+            "UPDATE {metadata_keyspace}.migrations SET checksum = ? WHERE ks = ? AND name = ?"
         ))
         .await?;
     session.execute(&prepared, (checksum, keyspace, tag)).await?;
@@ -124,11 +126,12 @@ pub async fn update_migration_checksum(
 pub(crate) async fn fetch_migration_state(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
     tag: &str,
 ) -> Result<Option<Option<String>>, MigrationError> {
     let mut prepared = session
         .prepare(format!(
-            "SELECT checksum FROM {METADATA_KEYSPACE}.migrations WHERE ks = ? AND name = ?"
+            "SELECT checksum FROM {metadata_keyspace}.migrations WHERE ks = ? AND name = ?"
         ))
         .await?;
     prepared.set_consistency(Quorum);
@@ -149,12 +152,13 @@ pub(crate) async fn fetch_migration_state(
 pub async fn update_migration_metadata(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
 ) -> Result<(), MigrationError> {
     let current = compute_current_schema_uuid(session, keyspace).await?;
 
     let mut prepared = session
         .prepare(format!(
-            "UPDATE {METADATA_KEYSPACE}.migrations_metadata SET schema_version = ? WHERE ks = ?"
+            "UPDATE {metadata_keyspace}.migrations_metadata SET schema_version = ? WHERE ks = ?"
         ))
         .await?;
     prepared.set_consistency(Quorum);
@@ -171,10 +175,11 @@ pub async fn update_migration_metadata(
 pub async fn get_executed_migrations(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
 ) -> Result<HashSet<String>, MigrationError> {
     let mut prepared = session
         .prepare(format!(
-            "SELECT name FROM {METADATA_KEYSPACE}.migrations WHERE ks = ?"
+            "SELECT name FROM {metadata_keyspace}.migrations WHERE ks = ?"
         ))
         .await?;
     prepared.set_consistency(Quorum);
@@ -200,6 +205,7 @@ pub async fn get_executed_migrations(
 pub async fn lock_schema_updates(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
     schema_lock_ttl: i64,
 ) -> Result<Option<Uuid>, MigrationError> {
     let lock_uuid = Uuid::new_v4();
@@ -207,7 +213,7 @@ pub async fn lock_schema_updates(
     // TTL cannot be passed as a bound parameter in LWT statements
     let mut prepared = session
         .prepare(format!(
-            "UPDATE {METADATA_KEYSPACE}.migrations_metadata USING TTL {schema_lock_ttl}
+            "UPDATE {metadata_keyspace}.migrations_metadata USING TTL {schema_lock_ttl}
              SET locked_by = ? WHERE ks = ? IF locked_by = NULL"
         ))
         .await?;
@@ -233,11 +239,12 @@ pub async fn lock_schema_updates(
 pub async fn unlock_schema_updates(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
     lock_uuid: Uuid,
 ) -> Result<bool, MigrationError> {
     let mut prepared = session
         .prepare(format!(
-            "UPDATE {METADATA_KEYSPACE}.migrations_metadata
+            "UPDATE {metadata_keyspace}.migrations_metadata
              SET locked_by = NULL WHERE ks = ? IF locked_by = ?"
         ))
         .await?;

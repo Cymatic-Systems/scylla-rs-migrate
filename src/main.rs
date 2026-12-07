@@ -1,7 +1,7 @@
 use chrono::Local;
 use clap::{Parser, Subcommand};
 use std::{fs, path::PathBuf, process};
-use scylla_rs_migrate::cli;
+use scylla_rs_migrate::{cli, METADATA_KEYSPACE};
 
 #[derive(Parser)]
 #[command(name = "scylla-rs-migrate", version, about = "ScyllaDB / Cassandra migration tool")]
@@ -34,6 +34,10 @@ enum Command {
         #[arg(long, env = "SCYLLA_PASSWORD")]
         password: Option<String>,
 
+        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
+        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
+        metadata_keyspace: String,
+
         /// Name of the cargo binary to run (default: `migrate`)
         #[arg(long, default_value = "migrate")]
         bin: String,
@@ -55,6 +59,10 @@ enum Command {
         #[arg(long, env = "SCYLLA_PASSWORD")]
         password: Option<String>,
 
+        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
+        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
+        metadata_keyspace: String,
+
         /// Directory containing the migration source files (default: `src/migrations`)
         #[arg(long, default_value = "src/migrations")]
         path: PathBuf,
@@ -67,11 +75,11 @@ async fn main() {
 
     match cli.command {
         Command::Add { name, path } => cmd_add(&name, &path),
-        Command::Run { uri, keyspace, user, password, bin } => {
-            cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &bin);
+        Command::Run { uri, keyspace, user, password, metadata_keyspace, bin } => {
+            cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &bin);
         }
-        Command::Revalidate { name, uri, keyspace, user, password, path } => {
-            cmd_revalidate(&name, &uri, &keyspace, user.as_deref(), password.as_deref(), &path)
+        Command::Revalidate { name, uri, keyspace, user, password, metadata_keyspace, path } => {
+            cmd_revalidate(&name, &uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
                 .await;
         }
     }
@@ -249,12 +257,13 @@ fn render_explicit_mod_rs(idents: &[String]) -> String {
     out
 }
 
-fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>, bin: &str) {
+fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>, metadata_keyspace: &str, bin: &str) {
     let mut cmd = process::Command::new("cargo");
     cmd.args(["run", "--bin", bin, "--"]);
 
     cmd.env("SCYLLA_URI", uri);
     cmd.env("SCYLLA_KEYSPACE", keyspace);
+    cmd.env("SCYLLA_METADATA_KEYSPACE", metadata_keyspace);
 
     if let Some(u) = user {
         cmd.env("SCYLLA_USER", u);
@@ -282,6 +291,7 @@ async fn cmd_revalidate(
     keyspace: &str,
     user: Option<&str>,
     password: Option<&str>,
+    metadata_keyspace: &str,
     path: &PathBuf,
 ) {
     let file_path = path.join(format!("{name}.rs"));
@@ -296,13 +306,14 @@ async fn cmd_revalidate(
         user: user.map(str::to_owned),
         password: password.map(str::to_owned),
         lock_timeout_secs: 300,
+        metadata_keyspace: metadata_keyspace.to_owned(),
     };
     let session = cli::connect(&config).await.unwrap_or_else(|e| {
         eprintln!("Failed to connect to {uri}: {e}");
         process::exit(1);
     });
 
-    scylla_rs_migrate::revalidate_migration(&session, keyspace, name, &source)
+    scylla_rs_migrate::revalidate_migration(&session, keyspace, metadata_keyspace, name, &source)
         .await
         .unwrap_or_else(|e| {
             eprintln!("Failed to revalidate '{name}': {e}");

@@ -59,4 +59,7 @@ pub enum MigrationError {
 
     #[error("Error serializing schema: {0}")]
     UnableToSerializeSchema(serde_json::Error),
+
+    #[error("Invalid metadata keyspace name '{0}': only ASCII letters, digits, and underscores are permitted")]
+    InvalidMetadataKeyspace(String),
 }

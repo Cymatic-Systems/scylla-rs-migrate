@@ -3,11 +3,26 @@ use std::future::Future;
 use crate::scylla_session_wrapper::Session;
 use crate::{metadata, metadata::migration_errors::MigrationError};
 
+/// Validates that `ks` is a safe CQL keyspace name.
+///
+/// Only ASCII letters, digits, and underscores are allowed. This prevents CQL injection
+/// when the name is interpolated into format strings for keyspace-qualified table references.
+fn validate_metadata_keyspace(ks: &str) -> Result<(), MigrationError> {
+    if ks.is_empty() || !ks.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(MigrationError::InvalidMetadataKeyspace(ks.to_owned()));
+    }
+    Ok(())
+}
+
 /// Runs all pending migrations inside a distributed schema lock.
 ///
 /// Calls `setup::execute` to ensure the metadata keyspace and tables exist, acquires
 /// the CAS lock, invokes `migrate_all_fn`, updates the stored schema version, and
 /// releases the lock. If the lock cannot be acquired, returns `Err(LockNotAcquired)`.
+///
+/// Pass [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] as `metadata_keyspace` to use the
+/// default (`scylla_rs_migrate`). Pass a custom string to isolate metadata for this project.
+/// The name must contain only ASCII letters, digits, and underscores.
 ///
 /// # Errors
 ///
@@ -17,30 +32,33 @@ pub async fn migrate<'s, F, Fut>(
     session: &'s Session,
     keyspace: &'s str,
     schema_lock_timeout: i64,
+    metadata_keyspace: &'s str,
     migrate_all_fn: F,
 ) -> Result<(), MigrationError>
 where
-    F: FnOnce(&'s Session, &'s str) -> Fut,
+    F: FnOnce(&'s Session, &'s str, &'s str) -> Fut,
     Fut: Future<Output = Result<(), MigrationError>> + 's,
 {
-    metadata::setup::execute(session, keyspace).await?;
+    validate_metadata_keyspace(metadata_keyspace)?;
+
+    metadata::setup::execute(session, keyspace, metadata_keyspace).await?;
 
     let Some(lock) =
-        metadata::common::lock_schema_updates(session, keyspace, schema_lock_timeout).await?
+        metadata::common::lock_schema_updates(session, keyspace, metadata_keyspace, schema_lock_timeout).await?
     else {
         return Err(MigrationError::LockNotAcquired);
     };
 
-    metadata::common::check_schema_consistency(session, keyspace).await?;
+    metadata::common::check_schema_consistency(session, keyspace, metadata_keyspace).await?;
 
-    if let Err(e) = migrate_all_fn(session, keyspace).await {
-        metadata::common::unlock_schema_updates(session, keyspace, lock).await?;
+    if let Err(e) = migrate_all_fn(session, keyspace, metadata_keyspace).await {
+        metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
         return Err(e);
     };
 
-    metadata::common::update_migration_metadata(session, keyspace).await?;
+    metadata::common::update_migration_metadata(session, keyspace, metadata_keyspace).await?;
 
-    metadata::common::unlock_schema_updates(session, keyspace, lock).await?;
+    metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
     Ok(())
 }
 
@@ -65,13 +83,14 @@ pub async fn run_migration<
 >(
     session: &'a Session,
     keyspace: &str,
+    metadata_keyspace: &str,
     tag: &str,
     up: fn(&'a Session) -> T1,
     down: fn(&'a Session) -> T2,
     source: &str,
 ) -> Result<(), MigrationError> {
     let checksum = compute_checksum(source);
-    let state = metadata::common::fetch_migration_state(session, keyspace, tag).await?;
+    let state = metadata::common::fetch_migration_state(session, keyspace, metadata_keyspace, tag).await?;
 
     if let Some(stored_checksum) = state {
         if let Some(stored) = stored_checksum {
@@ -83,7 +102,7 @@ pub async fn run_migration<
         return Ok(());
     }
 
-    let applied = metadata::common::get_executed_migrations(session, keyspace).await?;
+    let applied = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
     if let Some(later) = applied.iter().find(|t| t.as_str() > tag) {
         return Err(MigrationError::OutOfOrder {
             tag: tag.to_owned(),
@@ -99,7 +118,7 @@ pub async fn run_migration<
             Err(err)
         }
         Ok(..) => {
-            metadata::common::add_successful_migration(session, keyspace, tag, &checksum).await?;
+            metadata::common::add_successful_migration(session, keyspace, metadata_keyspace, tag, &checksum).await?;
             Ok(())
         }
     }
@@ -152,15 +171,17 @@ pub fn compute_checksum(source: &str) -> String {
 pub async fn revalidate_migration(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
     tag: &str,
     source: &str,
 ) -> Result<(), MigrationError> {
-    let state = metadata::common::fetch_migration_state(session, keyspace, tag).await?;
+    validate_metadata_keyspace(metadata_keyspace)?;
+    let state = metadata::common::fetch_migration_state(session, keyspace, metadata_keyspace, tag).await?;
     if state.is_none() {
         return Err(MigrationError::MigrationNotFound(tag.to_owned()));
     }
     let checksum = compute_checksum(source);
-    metadata::common::update_migration_checksum(session, keyspace, tag, &checksum).await
+    metadata::common::update_migration_checksum(session, keyspace, metadata_keyspace, tag, &checksum).await
 }
 
 /// Verifies that every migration recorded in the database is present in `known_tags`.
@@ -176,9 +197,10 @@ pub async fn revalidate_migration(
 pub async fn check_missing_migrations(
     session: &Session,
     keyspace: &str,
+    metadata_keyspace: &str,
     known_tags: &[&str],
 ) -> Result<(), MigrationError> {
-    let applied = metadata::common::get_executed_migrations(session, keyspace).await?;
+    let applied = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
     for tag in &applied {
         if !known_tags.contains(&tag.as_str()) {
             return Err(MigrationError::MissingMigration(tag.clone()));
@@ -240,5 +262,44 @@ mod tests {
     fn whitespace_only_input_produces_no_statements() {
         let stmts: Vec<_> = split_statements("  \n  ").collect();
         assert_eq!(stmts.len(), 0);
+    }
+
+    #[test]
+    fn valid_metadata_keyspace_passes() {
+        assert!(validate_metadata_keyspace("scylla_rs_migrate").is_ok());
+        assert!(validate_metadata_keyspace("my_project_meta").is_ok());
+        assert!(validate_metadata_keyspace("Meta123").is_ok());
+    }
+
+    #[test]
+    fn empty_metadata_keyspace_fails() {
+        assert!(matches!(
+            validate_metadata_keyspace(""),
+            Err(MigrationError::InvalidMetadataKeyspace(_))
+        ));
+    }
+
+    #[test]
+    fn metadata_keyspace_with_hyphen_fails() {
+        assert!(matches!(
+            validate_metadata_keyspace("my-project"),
+            Err(MigrationError::InvalidMetadataKeyspace(_))
+        ));
+    }
+
+    #[test]
+    fn metadata_keyspace_with_dot_fails() {
+        assert!(matches!(
+            validate_metadata_keyspace("my.keyspace"),
+            Err(MigrationError::InvalidMetadataKeyspace(_))
+        ));
+    }
+
+    #[test]
+    fn metadata_keyspace_with_semicolon_fails() {
+        assert!(matches!(
+            validate_metadata_keyspace("ks; DROP TABLE"),
+            Err(MigrationError::InvalidMetadataKeyspace(_))
+        ));
     }
 }
