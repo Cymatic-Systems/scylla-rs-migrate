@@ -3,7 +3,7 @@ mod helpers;
 use helpers::{bare_session, fresh_keyspace, prepared_session};
 use rstest::rstest;
 use scylla::statement::batch::Batch;
-use scylla_rs_migrate::{metadata, MigrationError, Session};
+use scylla_rs_migrate::{metadata, MigrationError, Session, METADATA_KEYSPACE};
 use uuid::Uuid;
 
 #[rstest]
@@ -13,7 +13,7 @@ async fn schema_check_passes_after_setup_expect_ok(#[future(awt)] prepared_sessi
     let (session, ks) = prepared_session;
 
     // When
-    let result = metadata::common::check_schema_consistency(&session, &ks).await;
+    let result = metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE).await;
 
     // Then
     result.expect("schema check should pass immediately after setup");
@@ -33,7 +33,7 @@ async fn schema_check_fails_after_manual_change_expect_error(
     // When
     let cql = cql_template.replace("{}", &ks);
     session.query_unpaged(cql, &[]).await.expect("schema change failed");
-    let result = metadata::common::check_schema_consistency(&session, &ks).await;
+    let result = metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE).await;
 
     // Then
     assert!(
@@ -53,7 +53,7 @@ async fn check_schema_consistency_before_setup_expect_error(
     let (session, ks) = (bare_session, fresh_keyspace);
 
     // When
-    let result = metadata::common::check_schema_consistency(&session, &ks).await;
+    let result = metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE).await;
 
     // Then
     assert!(
@@ -68,12 +68,12 @@ async fn check_schema_consistency_before_setup_expect_error(
 async fn lock_prevents_second_acquire_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
     // Given
     let (session, ks) = prepared_session;
-    let first = metadata::common::lock_schema_updates(&session, &ks, 300)
+    let first = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 300)
         .await
         .expect("first lock failed");
 
     // When
-    let second = metadata::common::lock_schema_updates(&session, &ks, 300)
+    let second = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 300)
         .await
         .expect("second lock query failed");
 
@@ -81,7 +81,7 @@ async fn lock_prevents_second_acquire_expect_ok(#[future(awt)] prepared_session:
     assert!(first.is_some(), "first lock should succeed");
     assert!(second.is_none(), "second lock should be rejected");
 
-    metadata::common::unlock_schema_updates(&session, &ks, first.expect("first lock should be Some"))
+    metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, first.expect("first lock should be Some"))
         .await
         .expect("cleanup unlock failed");
 }
@@ -91,23 +91,23 @@ async fn lock_prevents_second_acquire_expect_ok(#[future(awt)] prepared_session:
 async fn unlock_releases_lock_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
     // Given
     let (session, ks) = prepared_session;
-    let lock = metadata::common::lock_schema_updates(&session, &ks, 300)
+    let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 300)
         .await
         .expect("lock failed")
         .expect("lock should be acquired");
 
     // When
-    metadata::common::unlock_schema_updates(&session, &ks, lock)
+    metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, lock)
         .await
         .expect("unlock failed");
-    let reacquire = metadata::common::lock_schema_updates(&session, &ks, 300)
+    let reacquire = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 300)
         .await
         .expect("reacquire query failed");
 
     // Then
     assert!(reacquire.is_some(), "lock should be re-acquirable after unlock");
 
-    metadata::common::unlock_schema_updates(&session, &ks, reacquire.expect("re-acquired lock should be Some"))
+    metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, reacquire.expect("re-acquired lock should be Some"))
         .await
         .expect("cleanup unlock failed");
 }
@@ -117,21 +117,21 @@ async fn unlock_releases_lock_expect_ok(#[future(awt)] prepared_session: (Sessio
 async fn unlock_with_wrong_uuid_expect_not_applied(#[future(awt)] prepared_session: (Session, String)) {
     // Given
     let (session, ks) = prepared_session;
-    let lock = metadata::common::lock_schema_updates(&session, &ks, 300)
+    let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 300)
         .await
         .expect("lock failed")
         .expect("lock should be acquired");
 
     // When
     let wrong_uuid = Uuid::new_v4();
-    let released = metadata::common::unlock_schema_updates(&session, &ks, wrong_uuid)
+    let released = metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, wrong_uuid)
         .await
         .expect("unlock query failed");
 
     // Then
     assert!(!released, "unlock with wrong UUID should not release the lock");
 
-    metadata::common::unlock_schema_updates(&session, &ks, lock)
+    metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, lock)
         .await
         .expect("cleanup unlock failed");
 }

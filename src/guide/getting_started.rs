@@ -101,7 +101,7 @@
 //!         .await?;
 //!     let session = Session::new(inner);
 //!
-//!     migrate(&session, "my_keyspace", 300, migrations::migrate_all).await?;
+//!     migrate(&session, "my_keyspace", 300, scylla_rs_migrate::METADATA_KEYSPACE, migrations::migrate_all).await?;
 //!
 //!     // session is ready; begin serving requests
 //!     Ok(())
@@ -157,10 +157,11 @@
 //!         user: std::env::var("SCYLLA_USER").ok(),
 //!         password: std::env::var("SCYLLA_PASSWORD").ok(),
 //!         lock_timeout_secs: 300,
+//!         metadata_keyspace: scylla_rs_migrate::METADATA_KEYSPACE.to_owned(),
 //!     };
 //!
 //!     let session = connect(&config).await.expect("connection failed");
-//!     migrate(&session, &config.keyspace, config.lock_timeout_secs, migrations::migrate_all)
+//!     migrate(&session, &config.keyspace, config.lock_timeout_secs, &config.metadata_keyspace, migrations::migrate_all)
 //!         .await
 //!         .expect("migration failed");
 //! }

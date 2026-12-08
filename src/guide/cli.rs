@@ -46,7 +46,7 @@
 //! |---|---|---|
 //! | `--path <dir>` | `src/migrations` | Directory to create the file in |
 //!
-//! **Behaviour with `mod.rs`:**
+//! **behavior with `mod.rs`:**
 //!
 //! - **Explicit list mode** (`define_migrations![...]`): the new module name is inserted in
 //!   lexicographic sort order. The existing list is preserved; only the new entry is added.
@@ -97,7 +97,7 @@
 //! `run_migration` does at startup), and overwrites the stored value in the database.
 //!
 //! Use this after a **cosmetic-only** edit to an already-applied migration: reformatting,
-//! restructuring that does not change behaviour, or fixing a typo in a comment. See
+//! restructuring that does not change behavior, or fixing a typo in a comment. See
 //! [`guide::migration_integrity`][super::migration_integrity] for guidance on when
 //! revalidating is and is not appropriate.
 //!

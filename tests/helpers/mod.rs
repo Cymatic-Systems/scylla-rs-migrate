@@ -113,7 +113,7 @@ pub async fn bare_session() -> Session {
 pub async fn prepared_session() -> (Session, String) {
     let ks = fresh_keyspace();
     let session = connect().await;
-    scylla_rs_migrate::metadata::setup::execute(&session, &ks)
+    scylla_rs_migrate::metadata::setup::execute(&session, &ks, scylla_rs_migrate::METADATA_KEYSPACE)
         .await
         .expect("setup failed");
     (session, ks)

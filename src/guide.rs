@@ -3,6 +3,7 @@
 //! | Guide | Contents |
 //! |---|---|
 //! | [`getting_started`] | Full setup: writing, registering, and running migrations |
+//! | [`best_practices`] | Self-contained scripts, defensive `down`, idempotent `up`, immutability |
 //! | [`define_migrations`] | The macro: explicit list vs discovery mode, naming, what gets generated |
 //! | [`safety`] | Distributed lock, schema hash, automatic rollback, consistency |
 //! | [`migration_integrity`] | Checksums: what is detected, `ChecksumMismatch`, `revalidate` |
@@ -10,6 +11,7 @@
 //! | [`cli`] | CLI reference: `add`, `run`, `revalidate` |
 //! | [`errors`] | Every `MigrationError` variant: cause and response |
 
+pub mod best_practices;
 pub mod cli;
 pub mod define_migrations;
 pub mod errors;

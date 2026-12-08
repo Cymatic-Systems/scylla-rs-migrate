@@ -1,6 +1,6 @@
 //! # Discovery mode and incremental builds
 //!
-//! This page describes a caching behaviour that only affects **discovery mode**. If you
+//! This page describes a caching behavior that only affects **discovery mode**. If you
 //! use explicit list mode (the default recommendation) you can skip this page.
 //!
 //! ## The problem

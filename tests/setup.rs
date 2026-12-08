@@ -81,12 +81,12 @@ async fn setup_is_idempotent_expect_ok(#[future(awt)] bare_session: Session, fre
     let session = bare_session;
 
     // When
-    scylla_rs_migrate::metadata::setup::execute(&session, &fresh_keyspace)
+    scylla_rs_migrate::metadata::setup::execute(&session, &fresh_keyspace, METADATA_KEYSPACE)
         .await
         .expect("first setup failed");
 
     // Then
-    scylla_rs_migrate::metadata::setup::execute(&session, &fresh_keyspace)
+    scylla_rs_migrate::metadata::setup::execute(&session, &fresh_keyspace, METADATA_KEYSPACE)
         .await
         .expect("second setup should not error");
 }

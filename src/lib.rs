@@ -27,7 +27,7 @@
 //!
 //! ```rust,ignore
 //! // at startup, before serving requests
-//! migrate(&session, "my_keyspace", 300, crate::migrations::migrate_all).await?;
+//! migrate(&session, "my_keyspace", 300, scylla_rs_migrate::METADATA_KEYSPACE, crate::migrations::migrate_all).await?;
 //! ```
 //!
 //! See [`guide::getting_started`] for the complete setup including a standalone migration
@@ -38,6 +38,7 @@
 //! | Guide | Contents |
 //! |---|---|
 //! | [`guide::getting_started`] | Full setup: writing, registering, and running migrations |
+//! | [`guide::best_practices`] | Self-contained scripts, defensive `down`, idempotent `up`, immutability |
 //! | [`guide::define_migrations`] | The macro: explicit list vs discovery mode, naming, what gets generated |
 //! | [`guide::safety`] | Distributed lock, schema hash, automatic rollback, consistency |
 //! | [`guide::migration_integrity`] | Checksums: what is detected, `ChecksumMismatch`, `revalidate` |
