@@ -109,6 +109,18 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
     }
 
     code.push_str("::core::result::Result::Ok(())\n}\n");
+
+    let tags_expr = tags.join(", ");
+    code.push_str(&format!(
+        "pub async fn pending_migrations(\
+            session: &::scylla_rs_migrate::Session, \
+            keyspace: &str, \
+            metadata_keyspace: &str, \
+        ) -> ::core::result::Result<::std::vec::Vec<&'static str>, ::scylla_rs_migrate::MigrationError> {{\
+            ::scylla_rs_migrate::get_pending_migrations(session, keyspace, metadata_keyspace, &[{tags_expr}]).await\
+        }}\n"
+    ));
+
     code.parse().unwrap_or_else(|e| {
         syn::Error::new(Span::call_site(), format!("generated invalid code: {e}"))
             .to_compile_error()
@@ -144,6 +156,18 @@ fn generate_code_explicit(module_names: &[String]) -> TokenStream {
     }
 
     code.push_str("::core::result::Result::Ok(())\n}\n");
+
+    let tags_expr = tags.join(", ");
+    code.push_str(&format!(
+        "pub async fn pending_migrations(\
+            session: &::scylla_rs_migrate::Session, \
+            keyspace: &str, \
+            metadata_keyspace: &str, \
+        ) -> ::core::result::Result<::std::vec::Vec<&'static str>, ::scylla_rs_migrate::MigrationError> {{\
+            ::scylla_rs_migrate::get_pending_migrations(session, keyspace, metadata_keyspace, &[{tags_expr}]).await\
+        }}\n"
+    ));
+
     code.parse().unwrap_or_else(|e| {
         syn::Error::new(Span::call_site(), format!("generated invalid code: {e}"))
             .to_compile_error()

@@ -197,6 +197,28 @@ pub async fn revalidate_migration(
     metadata::common::update_migration_checksum(session, keyspace, metadata_keyspace, tag, &checksum).await
 }
 
+/// Returns the subset of `known_tags` that have not yet been recorded in the database.
+///
+/// Tags are returned in the same order they appear in `known_tags`. Tags recorded with
+/// `status = 'FAILED'` are considered recorded (not pending) — they require manual
+/// intervention and will not be run by [`run_migration`].
+///
+/// Intended for CI/CD pre-deploy checks: call the generated `pending_migrations` function
+/// from your migration module, which passes the full compiled-in tag list automatically.
+///
+/// # Errors
+///
+/// Returns `Err` if fetching the recorded migration set fails.
+pub async fn get_pending_migrations<'a>(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+    known_tags: &[&'a str],
+) -> Result<Vec<&'a str>, MigrationError> {
+    let recorded = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
+    Ok(known_tags.iter().copied().filter(|t| !recorded.contains(*t)).collect())
+}
+
 /// Verifies that every migration recorded in the database is present in `known_tags`.
 ///
 /// Called at the start of the generated `migrate_all` function with the full slice of
