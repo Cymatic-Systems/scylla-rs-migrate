@@ -150,6 +150,46 @@ async fn migrate_no_error_when_all_applied_migrations_are_known(
 
 #[rstest]
 #[tokio::test]
+async fn migrate_records_failed_state_when_down_also_fails(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given
+    let (session, ks) = prepared_session;
+
+    // When: up fails, down also fails — should record FAILED
+    let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_double_fail_2", up_fail, down_fail, "source_double_fail_2").await;
+    assert!(result.is_err(), "expected error when both up and down fail");
+
+    // Then: subsequent run returns PreviouslyFailedMigration instead of retrying
+    let result2 = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_double_fail_2", up_fail, down_fail, "source_double_fail_2").await;
+    assert!(
+        matches!(result2, Err(MigrationError::PreviouslyFailedMigration(_))),
+        "expected PreviouslyFailedMigration on retry, got {:?}",
+        result2
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_does_not_record_failed_state_when_down_succeeds(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given
+    let (session, ks) = prepared_session;
+
+    // When: up fails but down succeeds — should NOT record anything
+    let _ = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail_recover", up_fail, down_a, "source_fail_recover").await;
+
+    // Then: migration is not in the metadata table, so it retries normally
+    let result2 = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail_recover", up_fail, down_a, "source_fail_recover").await;
+    assert!(
+        !matches!(result2, Err(MigrationError::PreviouslyFailedMigration(_))),
+        "should not be PreviouslyFailedMigration when rollback succeeded"
+    );
+}
+
+#[rstest]
+#[tokio::test]
 async fn migrate_errors_on_out_of_order_expect_out_of_order(
     #[future(awt)] prepared_session: (Session, String),
 ) {

@@ -92,14 +92,20 @@ pub async fn run_migration<
     let checksum = compute_checksum(source);
     let state = metadata::common::fetch_migration_state(session, keyspace, metadata_keyspace, tag).await?;
 
-    if let Some(stored_checksum) = state {
-        if let Some(stored) = stored_checksum {
-            if stored != checksum {
-                return Err(MigrationError::ChecksumMismatch(tag.to_owned()));
-            }
+    match state {
+        Some(metadata::common::MigrationRecord::Failed) => {
+            return Err(MigrationError::PreviouslyFailedMigration(tag.to_owned()));
         }
-        log::debug!("Migration {} already recorded, skipping", tag);
-        return Ok(());
+        Some(metadata::common::MigrationRecord::Applied { checksum: stored_checksum }) => {
+            if let Some(stored) = stored_checksum {
+                if stored != checksum {
+                    return Err(MigrationError::ChecksumMismatch(tag.to_owned()));
+                }
+            }
+            log::debug!("Migration {} already recorded, skipping", tag);
+            return Ok(());
+        }
+        None => {}
     }
 
     let applied = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
@@ -114,7 +120,14 @@ pub async fn run_migration<
     match up(session).await {
         Err(err) => {
             log::error!("Rolling back migration {} due to an error: {}", tag, err);
-            down(session).await?;
+            if let Err(down_err) = down(session).await {
+                log::error!(
+                    "Rollback of migration {} also failed: {}. Recording as FAILED.",
+                    tag, down_err
+                );
+                metadata::common::record_failed_migration(session, keyspace, metadata_keyspace, tag, &checksum).await?;
+                return Err(down_err);
+            }
             Err(err)
         }
         Ok(..) => {

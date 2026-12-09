@@ -41,6 +41,32 @@
 //! `scylla-rs-migrate revalidate`. If semantic, write a new migration instead. See
 //! [`guide::migration_integrity`][super::migration_integrity].
 //!
+//! ## `PreviouslyFailedMigration(tag)`
+//!
+//! A migration's `up` function failed and its `down` function also failed on a previous run.
+//!
+//! **Cause:** On a prior run, `up` returned an error. The library attempted to roll back by
+//! calling `down`, but `down` also returned an error. Because the database was left in an
+//! unknown partial state, the migration was recorded with `status = 'FAILED'` in the
+//! metadata table. Every subsequent run will return this error immediately rather than
+//! retrying a migration whose preconditions are unknown.
+//!
+//! **Response:** This requires manual intervention:
+//!
+//! 1. Inspect the database and determine what `up` did before it failed — which tables,
+//!    columns, or rows were created or modified.
+//! 2. Manually undo those changes to restore the database to its pre-migration state.
+//! 3. Delete the `FAILED` row from the metadata table:
+//!    ```cql
+//!    DELETE FROM scylla_rs_migrate.migrations
+//!    WHERE ks = 'my_keyspace' AND name = 'v202411201530_create_users';
+//!    ```
+//! 4. Fix the `up` and `down` functions so they are robust against partial execution, then
+//!    re-deploy.
+//!
+//! Write `down` defensively (see [`guide::best_practices`][super::best_practices]) to avoid
+//! this situation: `down` should handle the case where `up` only partially completed.
+//!
 //! ## `MissingMigration(tag)`
 //!
 //! A migration recorded in the database has no corresponding entry in the current binary.

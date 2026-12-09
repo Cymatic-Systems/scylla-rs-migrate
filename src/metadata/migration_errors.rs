@@ -57,6 +57,9 @@ pub enum MigrationError {
     #[error("Migration '{0}' was applied to this keyspace but is not present in the current binary; it may have been renamed or deleted")]
     MissingMigration(String),
 
+    #[error("Migration '{0}' previously failed without a successful rollback; manual intervention is required before migrations can proceed")]
+    PreviouslyFailedMigration(String),
+
     #[error("Error serializing schema: {0}")]
     UnableToSerializeSchema(serde_json::Error),
 

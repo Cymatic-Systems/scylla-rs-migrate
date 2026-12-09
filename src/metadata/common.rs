@@ -86,8 +86,8 @@ pub async fn add_successful_migration(
 ) -> Result<(), MigrationError> {
     let prepared = session
         .prepare(format!(
-            "INSERT INTO {metadata_keyspace}.migrations (ks, name, checksum, applied_at)
-             VALUES (?, ?, ?, toTimestamp(now()))"
+            "INSERT INTO {metadata_keyspace}.migrations (ks, name, checksum, status, applied_at)
+             VALUES (?, ?, ?, 'APPLIED', toTimestamp(now()))"
         ))
         .await?;
     session.execute(&prepared, (keyspace, tag, checksum)).await?;
@@ -115,11 +115,21 @@ pub async fn update_migration_checksum(
     Ok(())
 }
 
+/// The recorded state of a single migration in the metadata table.
+pub(crate) enum MigrationRecord {
+    /// Migration was applied successfully. `checksum` is `None` for rows written before
+    /// checksum tracking was introduced.
+    Applied { checksum: Option<String> },
+    /// Migration's `up` ran but `down` also failed, leaving the database in an unknown
+    /// state. No further migrations can run until this is resolved.
+    Failed,
+}
+
 /// Returns the recorded state for a single migration `tag` in `keyspace`.
 ///
-/// - `Ok(None)` — migration has not been applied.
-/// - `Ok(Some(None))` — migration was applied before checksum tracking was introduced.
-/// - `Ok(Some(Some(checksum)))` — migration was applied and its checksum is stored.
+/// - `Ok(None)` — migration has not been recorded.
+/// - `Ok(Some(MigrationRecord::Applied))` — migration completed successfully.
+/// - `Ok(Some(MigrationRecord::Failed))` — migration failed and rollback also failed.
 ///
 /// # Errors
 ///
@@ -129,10 +139,10 @@ pub(crate) async fn fetch_migration_state(
     keyspace: &str,
     metadata_keyspace: &str,
     tag: &str,
-) -> Result<Option<Option<String>>, MigrationError> {
+) -> Result<Option<MigrationRecord>, MigrationError> {
     let mut prepared = session
         .prepare(format!(
-            "SELECT checksum FROM {metadata_keyspace}.migrations WHERE ks = ? AND name = ?"
+            "SELECT checksum, status FROM {metadata_keyspace}.migrations WHERE ks = ? AND name = ?"
         ))
         .await?;
     prepared.set_consistency(Quorum);
@@ -140,9 +150,37 @@ pub(crate) async fn fetch_migration_state(
     let result = session.execute(&prepared, (keyspace, tag)).await?;
     let maybe_row = result
         .into_rows_result()?
-        .maybe_first_row::<(Option<String>,)>()?;
+        .maybe_first_row::<(Option<String>, Option<String>)>()?;
 
-    Ok(maybe_row.map(|(checksum,)| checksum))
+    Ok(maybe_row.map(|(checksum, status)| {
+        if status.as_deref() == Some("FAILED") {
+            MigrationRecord::Failed
+        } else {
+            MigrationRecord::Applied { checksum }
+        }
+    }))
+}
+
+/// Records a migration `tag` that failed without a successful rollback.
+///
+/// # Errors
+///
+/// Returns `Err` if the INSERT query fails.
+pub(crate) async fn record_failed_migration(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+    tag: &str,
+    checksum: &str,
+) -> Result<(), MigrationError> {
+    let prepared = session
+        .prepare(format!(
+            "INSERT INTO {metadata_keyspace}.migrations (ks, name, checksum, status, applied_at)
+             VALUES (?, ?, ?, 'FAILED', toTimestamp(now()))"
+        ))
+        .await?;
+    session.execute(&prepared, (keyspace, tag, checksum)).await?;
+    Ok(())
 }
 
 /// Updates the stored schema version for `keyspace` to reflect the current live schema.

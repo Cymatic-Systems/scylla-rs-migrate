@@ -27,6 +27,7 @@ pub async fn execute(
                 ks         text,
                 name       text,
                 checksum   text,
+                status   text,
                 applied_at timestamp,
                 PRIMARY KEY (ks, name)
             );"
@@ -45,6 +46,13 @@ pub async fn execute(
     session
         .query_unpaged(
             format!("ALTER TABLE {metadata_keyspace}.migrations ADD applied_at timestamp"),
+            (),
+        )
+        .await
+        .ok();
+    session
+        .query_unpaged(
+            format!("ALTER TABLE {metadata_keyspace}.migrations ADD status text"),
             (),
         )
         .await
