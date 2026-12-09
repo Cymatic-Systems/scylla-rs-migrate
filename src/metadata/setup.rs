@@ -27,36 +27,13 @@ pub async fn execute(
                 ks         text,
                 name       text,
                 checksum   text,
-                status   text,
+                status     text,
                 applied_at timestamp,
                 PRIMARY KEY (ks, name)
             );"
         ))
         .await?;
     session.execute(&create_migrations, ()).await?;
-
-    // Add columns to tables created before they were introduced; silently ignore if already present
-    session
-        .query_unpaged(
-            format!("ALTER TABLE {metadata_keyspace}.migrations ADD checksum text"),
-            (),
-        )
-        .await
-        .ok();
-    session
-        .query_unpaged(
-            format!("ALTER TABLE {metadata_keyspace}.migrations ADD applied_at timestamp"),
-            (),
-        )
-        .await
-        .ok();
-    session
-        .query_unpaged(
-            format!("ALTER TABLE {metadata_keyspace}.migrations ADD status text"),
-            (),
-        )
-        .await
-        .ok();
 
     // keyspace-scoped schema version + lock
     let create_metadata = session
@@ -65,6 +42,8 @@ pub async fn execute(
                 ks             text,
                 schema_version uuid,
                 locked_by      uuid,
+                locked_by_host text,
+                locked_at      timestamp,
                 PRIMARY KEY (ks)
             );"
         ))

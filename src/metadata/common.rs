@@ -117,9 +117,8 @@ pub async fn update_migration_checksum(
 
 /// The recorded state of a single migration in the metadata table.
 pub(crate) enum MigrationRecord {
-    /// Migration was applied successfully. `checksum` is `None` for rows written before
-    /// checksum tracking was introduced.
-    Applied { checksum: Option<String> },
+    /// Migration was applied successfully.
+    Applied { checksum: String },
     /// Migration's `up` ran but `down` also failed, leaving the database in an unknown
     /// state. No further migrations can run until this is resolved.
     Failed,
@@ -152,13 +151,17 @@ pub(crate) async fn fetch_migration_state(
         .into_rows_result()?
         .maybe_first_row::<(Option<String>, Option<String>)>()?;
 
-    Ok(maybe_row.map(|(checksum, status)| {
-        if status.as_deref() == Some("FAILED") {
-            MigrationRecord::Failed
-        } else {
-            MigrationRecord::Applied { checksum }
-        }
-    }))
+    maybe_row
+        .map(|(checksum, status)| {
+            if status.as_deref() == Some("APPLIED") {
+                checksum
+                    .map(|c| MigrationRecord::Applied { checksum: c })
+                    .ok_or(MigrationError::InvalidMigrationData)
+            } else {
+                Ok(MigrationRecord::Failed)
+            }
+        })
+        .transpose()
 }
 
 /// Records a migration `tag` that failed without a successful rollback.
@@ -248,17 +251,23 @@ pub async fn lock_schema_updates(
     schema_lock_ttl: i64,
 ) -> Result<Option<Uuid>, MigrationError> {
     let lock_uuid = Uuid::new_v4();
+    let host = hostname::get()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .unwrap_or_else(|| "unknown".to_owned());
+    let lock_holder = format!("{}:{}", host, std::process::id());
 
     // TTL cannot be passed as a bound parameter in LWT statements
     let mut prepared = session
         .prepare(format!(
             "UPDATE {metadata_keyspace}.migrations_metadata USING TTL {schema_lock_ttl}
-             SET locked_by = ? WHERE ks = ? IF locked_by = NULL"
+             SET locked_by = ?, locked_by_host = ?, locked_at = toTimestamp(now())
+             WHERE ks = ? IF locked_by = NULL"
         ))
         .await?;
     prepared.set_consistency(Quorum);
 
-    let result = session.execute(&prepared, (lock_uuid, keyspace)).await?;
+    let result = session.execute(&prepared, (lock_uuid, &lock_holder, keyspace)).await?;
     let row = result.into_rows_result()?.maybe_first_row::<(bool, Option<Uuid>)>()?;
 
     if let Some((applied, _)) = row {
@@ -284,7 +293,7 @@ pub async fn unlock_schema_updates(
     let mut prepared = session
         .prepare(format!(
             "UPDATE {metadata_keyspace}.migrations_metadata
-             SET locked_by = NULL WHERE ks = ? IF locked_by = ?"
+             SET locked_by = NULL, locked_by_host = NULL, locked_at = NULL WHERE ks = ? IF locked_by = ?"
         ))
         .await?;
     prepared.set_consistency(Quorum);

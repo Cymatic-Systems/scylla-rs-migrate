@@ -13,14 +13,14 @@
 //! **How it works:**
 //!
 //! 1. A fresh UUID is generated and written with LWT:
-//!    `SET locked_by = <uuid> WHERE ks = ? IF locked_by = NULL`.
+//!    `SET locked_by = <uuid>, locked_by_host = <host:pid>, locked_at = now() WHERE ks = ? IF locked_by = NULL`.
 //! 2. If the write succeeds (the IF condition was true), the lock is held.
 //! 3. If the write fails, another instance holds the lock and
 //!    [`migrate`][crate::migrate] returns
 //!    [`MigrationError::LockNotAcquired`][crate::MigrationError::LockNotAcquired]
 //!    immediately.
 //! 4. After migrations complete (or on any error), the lock is released with another LWT:
-//!    `SET locked_by = NULL WHERE ks = ? IF locked_by = <uuid>`.
+//!    `SET locked_by = NULL, locked_by_host = NULL, locked_at = NULL WHERE ks = ? IF locked_by = <uuid>`.
 //!
 //! **Lock TTL:** The lock row has a TTL equal to the `schema_lock_timeout` argument passed
 //! to `migrate`. If the lock holder crashes, the TTL ensures the lock eventually expires
@@ -92,9 +92,12 @@
 //! on the same migration before propagating the error. The migration is not recorded in
 //! the metadata table, so the next run will attempt it again.
 //!
-//! **If `down` also fails:** the error from `down` is returned and the original error from
-//! `up` is lost. Log errors from `up` before returning them if you need to preserve them
-//! for diagnostics.
+//! **If `down` also fails:** the migration is recorded in the metadata table with
+//! `status = 'FAILED'` and the error from `down` is returned. The original error from
+//! `up` is lost — log it before returning if you need it for diagnostics. Every subsequent
+//! run will return
+//! [`MigrationError::PreviouslyFailedMigration`][crate::MigrationError::PreviouslyFailedMigration]
+//! immediately rather than retrying. See [`guide::errors`][super::errors] for recovery steps.
 //!
 //! **DDL is not transactional:** ScyllaDB and Cassandra do not support transactional DDL.
 //! If `up` runs three `CREATE TABLE` statements and the third fails, the first two tables
@@ -115,21 +118,21 @@
 //! Reverse order matters: if `table_b` has a secondary index on `table_a`, dropping
 //! `table_a` first may fail.
 //!
-//! **Failed migrations are retried:** Because a failed migration is never recorded,
-//! subsequent calls to `migrate` will attempt it again from the start. If `down` cleaned
-//! up successfully, the retry starts from a clean state. If `down` itself failed and left
-//! partial state, the retry's `up` may also fail — write `up` idempotently where possible
-//! (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, etc.).
+//! **Failed migrations are retried (when rollback succeeds):** If `down` cleaned up
+//! successfully, the migration is not recorded and the next `migrate` call will attempt
+//! it again from a clean state. Write `up` idempotently where possible
+//! (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, etc.) to
+//! make retries safe.
 //!
 //! ## Metadata storage and replication
 //!
 //! All migration metadata is stored in the `scylla_rs_migrate` keyspace, separate from
 //! your application keyspace. Two tables are used:
 //!
-//! | Table | Purpose |
+//! | Table | Columns |
 //! |---|---|
-//! | `scylla_rs_migrate.migrations` | One row per applied migration per keyspace: `(ks, name, checksum)` |
-//! | `scylla_rs_migrate.migrations_metadata` | One row per managed keyspace: `(ks, schema_version, locked_by)` |
+//! | `scylla_rs_migrate.migrations` | `ks, name, checksum, status, applied_at` |
+//! | `scylla_rs_migrate.migrations_metadata` | `ks, schema_version, locked_by, locked_by_host, locked_at` |
 //!
 //! **Replication:** Both tables are created with `SimpleStrategy, replication_factor = 1`.
 //! For multi-node production clusters this means metadata lives on a single replica. If

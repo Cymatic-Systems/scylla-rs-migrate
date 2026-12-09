@@ -1,24 +1,10 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2, TokenTree};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::{env, fs, io};
+use std::{env, fs};
 use syn::punctuated::Punctuated;
 use syn::{parse_macro_input, LitStr, Token};
-
-#[allow(dead_code)]
-enum Error {
-    Io(io::Error),
-    Utf8(OsString),
-}
-
-impl From<io::Error> for Error {
-    fn from(err: io::Error) -> Self {
-        Error::Io(err)
-    }
-}
-
-type Result<T> = std::result::Result<T, Error>;
 
 /// Generates `mod` declarations and `pub async fn migrate_all` for a list of migration modules.
 ///
@@ -230,13 +216,12 @@ fn to_module_name(name: String) -> String {
     Ident::new(&module_name, Span::call_site()).to_string()
 }
 
-fn list_source_files<P: AsRef<Path>>(dir: P) -> Result<Vec<String>> {
+fn list_source_files<P: AsRef<Path>>(dir: P) -> Result<Vec<String>, ()> {
     let mut names = Vec::new();
-    let mut failures = Vec::new();
 
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
+    for entry in fs::read_dir(dir).map_err(|_| ())? {
+        let entry = entry.map_err(|_| ())?;
+        if !entry.file_type().map_err(|_| ())?.is_file() {
             continue;
         }
 
@@ -252,16 +237,9 @@ fn list_source_files<P: AsRef<Path>>(dir: P) -> Result<Vec<String>> {
                     utf8.truncate(utf8.len() - ".rs".len());
                     names.push(utf8);
                 }
-                Err(non_utf8) => {
-                    failures.push(non_utf8);
-                }
+                Err(_) => return Err(()),
             }
         }
-    }
-
-    failures.sort();
-    if let Some(failure) = failures.into_iter().next() {
-        return Err(Error::Utf8(failure));
     }
 
     names.sort();

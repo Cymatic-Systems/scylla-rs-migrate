@@ -96,11 +96,9 @@ pub async fn run_migration<
         Some(metadata::common::MigrationRecord::Failed) => {
             return Err(MigrationError::PreviouslyFailedMigration(tag.to_owned()));
         }
-        Some(metadata::common::MigrationRecord::Applied { checksum: stored_checksum }) => {
-            if let Some(stored) = stored_checksum {
-                if stored != checksum {
-                    return Err(MigrationError::ChecksumMismatch(tag.to_owned()));
-                }
+        Some(metadata::common::MigrationRecord::Applied { checksum: stored }) => {
+            if stored != checksum {
+                return Err(MigrationError::ChecksumMismatch(tag.to_owned()));
             }
             log::debug!("Migration {} already recorded, skipping", tag);
             return Ok(());
