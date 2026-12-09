@@ -7,6 +7,19 @@
 //! No variant is recoverable within a single `migrate` call — all are fatal to the
 //! migration run. The calling application should decide whether to retry or abort startup.
 //!
+//! ## `MetadataSchemaVersionTooNew { stored, supported }`
+//!
+//! The metadata schema version stored in the database is higher than this version of the
+//! library supports.
+//!
+//! **Cause:** The database was previously used with a newer version of `scylla-rs-migrate`
+//! that made schema changes to the metadata tables. The currently running version does not
+//! know about those changes and cannot safely operate.
+//!
+//! **Response:** Upgrade the library to at least the version that introduced metadata schema
+//! version `stored`. Downgrading the library after a metadata schema upgrade is not
+//! supported.
+//!
 //! ## `LockNotAcquired`
 //!
 //! Another application instance holds the distributed migration lock.

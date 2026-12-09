@@ -65,4 +65,7 @@ pub enum MigrationError {
 
     #[error("Invalid metadata keyspace name '{0}': only ASCII letters, digits, and underscores are permitted")]
     InvalidMetadataKeyspace(String),
+
+    #[error("Metadata schema version in database ({stored}) is newer than this library supports ({supported}); upgrade the library")]
+    MetadataSchemaVersionTooNew { stored: i32, supported: i32 },
 }
