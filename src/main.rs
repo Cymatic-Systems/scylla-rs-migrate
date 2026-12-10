@@ -107,6 +107,12 @@ async fn main() {
     }
 }
 
+enum ModRsAction {
+    Update(String),
+    PrintDiscoveryNote,
+    Nothing,
+}
+
 fn cmd_add(name: &str, path: &PathBuf) {
     fs::create_dir_all(path).unwrap_or_else(|e| {
         eprintln!("Failed to create directory {}: {}", path.display(), e);
@@ -116,6 +122,29 @@ fn cmd_add(name: &str, path: &PathBuf) {
     let timestamp = Local::now().format("%Y%m%d%H%M");
     let filename = format!("v{timestamp}_{name}.rs");
     let file_path = path.join(&filename);
+    let stem = filename.trim_end_matches(".rs");
+    let module_name = module_name_from_stem(stem);
+    let mod_rs_path = path.join("mod.rs");
+
+    // Determine what to do with mod.rs (and validate for duplicates) BEFORE writing
+    // the migration file so that an error leaves the filesystem untouched.
+    let mod_rs_action = if mod_rs_path.exists() {
+        let content = fs::read_to_string(&mod_rs_path).unwrap_or_else(|e| {
+            eprintln!("Failed to read {}: {}", mod_rs_path.display(), e);
+            process::exit(1);
+        });
+        match update_explicit_mod_rs(&content, &module_name) {
+            Ok(updated) => ModRsAction::Update(updated),
+            Err(ModRsUpdateError::DiscoveryMode) => ModRsAction::PrintDiscoveryNote,
+            Err(ModRsUpdateError::NoInvocation) => ModRsAction::Nothing,
+            Err(e) => {
+                eprintln!("Failed to update {}: {}", mod_rs_path.display(), e);
+                process::exit(1);
+            }
+        }
+    } else {
+        ModRsAction::Nothing
+    };
 
     let template = format!(
         r#"use scylla_rs_migrate::{{MigrationError, Session}};
@@ -130,46 +159,29 @@ pub async fn down(_session: &Session) -> Result<(), MigrationError> {{
 "#
     );
 
-    fs::write(&file_path, template).unwrap_or_else(|e| {
+    fs::write(&file_path, &template).unwrap_or_else(|e| {
         eprintln!("Failed to write {}: {}", file_path.display(), e);
         process::exit(1);
     });
 
     println!("Created {}", file_path.display());
 
-    let stem = filename.trim_end_matches(".rs");
-    let module_name = module_name_from_stem(stem);
-    let mod_rs_path = path.join("mod.rs");
-
-    if !mod_rs_path.exists() {
-        return;
-    }
-
-    let content = fs::read_to_string(&mod_rs_path).unwrap_or_else(|e| {
-        eprintln!("Failed to read {}: {}", mod_rs_path.display(), e);
-        process::exit(1);
-    });
-
-    match update_explicit_mod_rs(&content, &module_name) {
-        Ok(updated) => {
+    match mod_rs_action {
+        ModRsAction::Update(updated) => {
             fs::write(&mod_rs_path, updated).unwrap_or_else(|e| {
                 eprintln!("Failed to write {}: {}", mod_rs_path.display(), e);
                 process::exit(1);
             });
             println!("Updated {} (added {})", mod_rs_path.display(), module_name);
         }
-        Err(ModRsUpdateError::DiscoveryMode) => {
+        ModRsAction::PrintDiscoveryNote => {
             println!(
                 "Note: {} uses discovery mode; {} will be picked up on the next clean build",
                 mod_rs_path.display(),
                 filename
             );
         }
-        Err(ModRsUpdateError::NoInvocation) => {}
-        Err(e) => {
-            eprintln!("Failed to update {}: {}", mod_rs_path.display(), e);
-            process::exit(1);
-        }
+        ModRsAction::Nothing => {}
     }
 }
 

@@ -66,6 +66,14 @@ pub enum MigrationError {
     #[error("Invalid metadata keyspace name '{0}': only ASCII letters, digits, and underscores are permitted")]
     InvalidMetadataKeyspace(String),
 
+    #[error(
+        "No migration history found in '{metadata_keyspace}' for keyspace '{keyspace}', \
+         but '{keyspace}' already contains tables. If it was previously migrated under a \
+         different metadata keyspace, correct your configuration. To adopt an existing \
+         unmanaged schema, insert migration records manually before calling migrate."
+    )]
+    PotentiallyUnmanagedKeyspace { keyspace: String, metadata_keyspace: String },
+
     #[error("Metadata schema version in database ({stored}) is newer than this library supports ({supported}); upgrade the library")]
     MetadataSchemaVersionTooNew { stored: i32, supported: i32 },
 }

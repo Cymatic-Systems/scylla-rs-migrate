@@ -85,7 +85,7 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [features]
-cli = ["dep:clap", "dep:chrono", "dep:tokio", "dep:syn"]
+cli = ["dep:clap", "dep:chrono", "dep:tokio", "dep:syn", "scylla/chrono-04"]
 
 [dependencies]
 scylla = "1"

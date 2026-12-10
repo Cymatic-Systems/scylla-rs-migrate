@@ -96,6 +96,33 @@ pub struct AggregateEntry {
     pub state_type: String,
 }
 
+/// Returns `true` if `keyspace` contains at least one base table.
+///
+/// Used to detect whether a keyspace was previously migrated under a different metadata
+/// keyspace — a configuration mistake that would cause `run_migration` to replay already-
+/// applied migrations and potentially corrupt the schema via their `down` functions.
+///
+/// # Errors
+///
+/// Returns `Err` if the `system_schema.tables` query fails.
+pub async fn keyspace_has_tables(
+    session: &Session,
+    keyspace: &str,
+) -> Result<bool, MigrationError> {
+    let prepared = session
+        .prepare(
+            "SELECT table_name FROM system_schema.tables WHERE keyspace_name = ? LIMIT 1",
+        )
+        .await?;
+    let result = session.execute(&prepared, (keyspace,)).await?;
+    let has = result
+        .into_rows_result()?
+        .rows::<(String,)>()?
+        .next()
+        .is_some();
+    Ok(has)
+}
+
 /// Queries system_schema and returns a deterministic schema snapshot for `keyspace`.
 ///
 /// Returns `MigrationError::KeyspaceNotFound` if the keyspace does not exist.

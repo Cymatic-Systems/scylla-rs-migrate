@@ -43,6 +43,14 @@ where
 
     metadata::setup::execute(session, keyspace, metadata_keyspace).await?;
 
+    let recorded = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
+    if recorded.is_empty() && metadata::schema_utils::keyspace_has_tables(session, keyspace).await? {
+        return Err(MigrationError::PotentiallyUnmanagedKeyspace {
+            keyspace: keyspace.to_owned(),
+            metadata_keyspace: metadata_keyspace.to_owned(),
+        });
+    }
+
     let Some(lock) =
         metadata::common::lock_schema_updates(session, keyspace, metadata_keyspace, schema_lock_timeout).await?
     else {

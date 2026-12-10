@@ -181,6 +181,32 @@
 //! **Cause:** Internal error during schema hash computation. If you encounter this, please
 //! report it as a bug.
 //!
+//! ## `PotentiallyUnmanagedKeyspace { keyspace, metadata_keyspace }`
+//!
+//! The application keyspace already has tables, but the metadata keyspace has no recorded
+//! migrations for it.
+//!
+//! **Cause:** One of these two situations:
+//!
+//! - **Wrong metadata keyspace:** migrations that were previously run against `keyspace` using a
+//!   different `metadata_keyspace`. Pointing [`migrate`][crate::migrate] at the same
+//!   application keyspace with a fresh (empty) metadata keyspace would cause all migrations to
+//!   replay. For non-idempotent steps (such as `ALTER TABLE ... ADD column`) this would
+//!   fail mid-migration, trigger automatic rollback, and potentially drop schema objects
+//!   that were created by the original run.
+//! - **Unmanaged schema:** the keyspace was created and populated outside this library and
+//!   is being brought under management for the first time.
+//!
+//! **Response:**
+//!
+//! - If you changed `metadata_keyspace` by mistake, revert it to the original value.
+//! - If you intentionally moved to a new metadata keyspace, copy the existing migration
+//!   records from the old metadata keyspace into the new one before running `migrate`.
+//! - If you are adopting an existing unmanaged schema, manually insert a row into
+//!   `{metadata_keyspace}.migrations` for each existing migration with `status = 'APPLIED'`
+//!   and the correct checksum before calling `migrate`. Use
+//!   [`compute_checksum`][crate::compute_checksum] to obtain the checksum for each file.
+//!
 //! ## `InvalidMetadataKeyspace(name)`
 //!
 //! The metadata keyspace name passed to [`migrate`][crate::migrate] or
