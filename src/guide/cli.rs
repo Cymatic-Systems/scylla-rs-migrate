@@ -88,6 +88,43 @@
 //! The `run` command is a thin wrapper; the actual migration logic runs inside your
 //! project's binary. Exit codes from the binary are forwarded.
 //!
+//! ## `status` — show recorded migration state
+//!
+//! ```bash
+//! scylla-rs-migrate status [--uri <uri>] --keyspace <ks> [--user <u>] [--password <p>]
+//! ```
+//!
+//! Connects directly to the database and prints all migrations recorded in the metadata
+//! table, their status, and when they were applied. Does not run any migrations.
+//!
+//! **Example output:**
+//!
+//! ```text
+//! Migrations for keyspace 'my_app' (metadata: scylla_rs_migrate):
+//!
+//!   APPLIED     v202411201530_create_users                        2024-11-20 15:30:01 UTC
+//!   APPLIED     v202411201531_add_email                           2024-11-20 15:31:05 UTC
+//!   FAILED      v202411201532_add_index                           2024-11-20 15:32:10 UTC
+//!
+//! 2 applied, 1 failed.
+//! ```
+//!
+//! Exits with code 1 if any migrations are in `FAILED` state, so it can be used as a
+//! health check in deployment pipelines.
+//!
+//! | Flag | Environment variable | Default |
+//! |---|---|---|
+//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
+//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
+//! | `--user` | `SCYLLA_USER` | (none) |
+//! | `--password` | `SCYLLA_PASSWORD` | (none) |
+//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
+//!
+//! **Note:** `status` only shows migrations already recorded in the database. To see
+//! which migrations are compiled into the binary but not yet applied, call
+//! `migrations::pending_migrations()` from application code (see
+//! [`guide::cli`][super::cli#pending_migrations--query-without-running]).
+//!
 //! ## `revalidate` — update checksum after an intentional change
 //!
 //! ```bash

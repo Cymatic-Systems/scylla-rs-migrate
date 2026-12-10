@@ -42,6 +42,24 @@ enum Command {
         #[arg(long, default_value = "migrate")]
         bin: String,
     },
+    /// Show applied and failed migrations recorded in the database
+    Status {
+        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
+        uri: String,
+
+        #[arg(long, env = "SCYLLA_KEYSPACE")]
+        keyspace: String,
+
+        #[arg(long, env = "SCYLLA_USER")]
+        user: Option<String>,
+
+        #[arg(long, env = "SCYLLA_PASSWORD")]
+        password: Option<String>,
+
+        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
+        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
+        metadata_keyspace: String,
+    },
     /// Update the stored checksum for a migration whose source was intentionally changed
     Revalidate {
         /// Name of the migration to revalidate, e.g. `v202411201530_create_users`
@@ -77,6 +95,10 @@ async fn main() {
         Command::Add { name, path } => cmd_add(&name, &path),
         Command::Run { uri, keyspace, user, password, metadata_keyspace, bin } => {
             cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &bin);
+        }
+        Command::Status { uri, keyspace, user, password, metadata_keyspace } => {
+            cmd_status(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace)
+                .await;
         }
         Command::Revalidate { name, uri, keyspace, user, password, metadata_keyspace, path } => {
             cmd_revalidate(&name, &uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
@@ -255,6 +277,92 @@ fn render_explicit_mod_rs(idents: &[String]) -> String {
     }
     out.push_str("];\n");
     out
+}
+
+async fn cmd_status(
+    uri: &str,
+    keyspace: &str,
+    user: Option<&str>,
+    password: Option<&str>,
+    metadata_keyspace: &str,
+) {
+    let config = cli::Config {
+        uri: uri.to_owned(),
+        keyspace: keyspace.to_owned(),
+        user: user.map(str::to_owned),
+        password: password.map(str::to_owned),
+        lock_timeout_secs: 300,
+        metadata_keyspace: metadata_keyspace.to_owned(),
+    };
+    let session = cli::connect(&config).await.unwrap_or_else(|e| {
+        eprintln!("Failed to connect to {uri}: {e}");
+        process::exit(1);
+    });
+
+    let prepared = session
+        .prepare(format!(
+            "SELECT name, status, applied_at FROM {metadata_keyspace}.migrations WHERE ks = ?"
+        ))
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to prepare status query: {e}");
+            eprintln!("Has `migrate` been run at least once against this keyspace?");
+            process::exit(1);
+        });
+
+    let result = session
+        .execute(&prepared, (keyspace,))
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to query migration records: {e}");
+            process::exit(1);
+        });
+
+    let rows_result = result.into_rows_result().unwrap_or_else(|e| {
+        eprintln!("Failed to read query results: {e}");
+        process::exit(1);
+    });
+
+    let mut records: Vec<(String, String, Option<chrono::Duration>)> = rows_result
+        .rows::<(String, Option<String>, Option<chrono::Duration>)>()
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to deserialize migration records: {e}");
+            process::exit(1);
+        })
+        .filter_map(|r| r.ok())
+        .map(|(name, status, applied_at)| {
+            (name, status.unwrap_or_else(|| "UNKNOWN".to_owned()), applied_at)
+        })
+        .collect();
+
+    if records.is_empty() {
+        println!("No migrations recorded for keyspace '{keyspace}'.");
+        return;
+    }
+
+    // Rows come back in clustering key (name) order, but sort explicitly for safety.
+    records.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let applied_count = records.iter().filter(|(_, s, _)| s == "APPLIED").count();
+    let failed_count = records.iter().filter(|(_, s, _)| s == "FAILED").count();
+
+    println!("Migrations for keyspace '{keyspace}' (metadata: {metadata_keyspace}):\n");
+
+    for (name, status, applied_at) in &records {
+        let ts = applied_at
+            .map(|d| {
+                let dt = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH + d;
+                dt.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+            })
+            .unwrap_or_else(|| "-".to_owned());
+        println!("  {status:<10}  {name:<52}  {ts}");
+    }
+
+    println!("\n{applied_count} applied, {failed_count} failed.");
+
+    if failed_count > 0 {
+        process::exit(1);
+    }
 }
 
 fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>, metadata_keyspace: &str, bin: &str) {
