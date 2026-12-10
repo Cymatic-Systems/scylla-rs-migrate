@@ -272,9 +272,16 @@ pub async fn lock_schema_updates(
     prepared.set_consistency(Quorum);
 
     let result = session.execute(&prepared, (lock_uuid, &lock_holder, keyspace)).await?;
-    let row = result.into_rows_result()?.maybe_first_row::<(bool, Option<Uuid>)>()?;
+    let rows = result.into_rows_result()?;
+    // Cassandra returns 1 column ([applied]) when the condition was met, 2 columns
+    // ([applied, locked_by]) when it was not. ScyllaDB always returns 2 columns.
+    let applied = if rows.column_specs().len() >= 2 {
+        rows.maybe_first_row::<(bool, Option<Uuid>)>()?.map(|(a, _)| a)
+    } else {
+        rows.maybe_first_row::<(bool,)>()?.map(|(a,)| a)
+    };
 
-    if let Some((applied, _)) = row {
+    if let Some(applied) = applied {
         return Ok(if applied { Some(lock_uuid) } else { None });
     }
     Err(MigrationError::InvalidMigrationData)
@@ -303,9 +310,15 @@ pub async fn unlock_schema_updates(
     prepared.set_consistency(Quorum);
 
     let result = session.execute(&prepared, (keyspace, lock_uuid)).await?;
-    let row = result.into_rows_result()?.maybe_first_row::<(bool, Option<Uuid>)>()?;
+    let rows = result.into_rows_result()?;
+    // Same Cassandra/ScyllaDB column count difference as lock_schema_updates.
+    let applied = if rows.column_specs().len() >= 2 {
+        rows.maybe_first_row::<(bool, Option<Uuid>)>()?.map(|(a, _)| a)
+    } else {
+        rows.maybe_first_row::<(bool,)>()?.map(|(a,)| a)
+    };
 
-    if let Some((applied, _)) = row {
+    if let Some(applied) = applied {
         return Ok(applied);
     }
     Err(MigrationError::InvalidMigrationData)
