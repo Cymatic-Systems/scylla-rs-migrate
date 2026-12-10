@@ -129,7 +129,18 @@
 //! All migration metadata is stored in a dedicated keyspace, separate from your application
 //! keyspace. The default name is `scylla_rs_migrate`; pass a custom name as the
 //! `metadata_keyspace` argument to [`migrate`][crate::migrate] to isolate metadata for this
-//! project on a shared cluster. Three tables are used:
+//! project on a shared cluster.
+//!
+//! **Warning — never change the metadata keyspace on an existing database.** The metadata
+//! keyspace records which migrations have been applied. Switching to a different metadata
+//! keyspace makes every migration appear unapplied. `migrate` will attempt to re-run them:
+//! DDL guarded with `IF NOT EXISTS` will silently succeed, but any `up` step without that
+//! guard (such as `ALTER TABLE ... ADD column`) will fail because the schema already exists.
+//! When `up` fails, `down` runs and may permanently drop schema objects that were created
+//! by the previous successful run. If you need to migrate to a custom metadata keyspace,
+//! insert the existing migration records manually into the new keyspace before switching.
+//!
+//! Three tables are used:
 //!
 //! | Table | Columns |
 //! |---|---|

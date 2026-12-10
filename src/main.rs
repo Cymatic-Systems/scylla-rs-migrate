@@ -323,8 +323,8 @@ async fn cmd_status(
         process::exit(1);
     });
 
-    let mut records: Vec<(String, String, Option<chrono::Duration>)> = rows_result
-        .rows::<(String, Option<String>, Option<chrono::Duration>)>()
+    let mut records: Vec<(String, String, Option<chrono::DateTime<chrono::Utc>>)> = rows_result
+        .rows::<(String, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>()
         .unwrap_or_else(|e| {
             eprintln!("Failed to deserialize migration records: {e}");
             process::exit(1);
@@ -350,10 +350,7 @@ async fn cmd_status(
 
     for (name, status, applied_at) in &records {
         let ts = applied_at
-            .map(|d| {
-                let dt = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH + d;
-                dt.format("%Y-%m-%d %H:%M:%S UTC").to_string()
-            })
+            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
             .unwrap_or_else(|| "-".to_owned());
         println!("  {status:<10}  {name:<52}  {ts}");
     }

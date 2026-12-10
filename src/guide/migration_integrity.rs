@@ -27,6 +27,11 @@
 //! An unparseable file and a parseable file with identical semantics will produce
 //! different hashes.
 //!
+//! **Comment changes are invisible to the checksum.** Adding, editing, or removing a
+//! comment in an already-applied migration file will not trigger `ChecksumMismatch` on the
+//! next run. If you want to annotate a migration in a way that is visible to the integrity
+//! check, use a string constant or a no-op expression in the source instead of a comment.
+//!
 //! ## When you get `ChecksumMismatch`
 //!
 //! First, identify whether the change was intentional.
