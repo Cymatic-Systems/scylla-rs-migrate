@@ -1,9 +1,15 @@
 mod fixture_migrations;
+mod fixture_migrations_empty;
+mod fixture_migrations_many;
 mod helpers;
 
 use helpers::prepared_session;
 use rstest::rstest;
-use scylla_rs_migrate::{metadata, migrate, MigrationError, Session, METADATA_KEYSPACE};
+use scylla_rs_migrate::{
+    check_missing_migrations, execute_statements, metadata, migrate, run_migration, MigrationError,
+    Session, METADATA_KEYSPACE,
+};
+use std::time::Duration;
 
 #[rstest]
 #[tokio::test]
@@ -62,7 +68,11 @@ async fn migrate_errors_when_lock_held_expect_lock_not_acquired(
 async fn migrate_releases_lock_on_failure_expect_error(
     #[future(awt)] prepared_session: (Session, String),
 ) {
-    async fn always_fails(_session: &Session, _keyspace: &str, _metadata_keyspace: &str) -> Result<(), MigrationError> {
+    async fn always_fails(
+        _session: &Session,
+        _keyspace: &str,
+        _metadata_keyspace: &str,
+    ) -> Result<(), MigrationError> {
         Err(MigrationError::SchemaMismatch)
     }
 
@@ -82,4 +92,184 @@ async fn migrate_releases_lock_on_failure_expect_error(
         .expect("failed to fetch executed migrations");
     assert!(done.contains("v001_create_foo"), "v001 should be recorded after second run");
     assert!(done.contains("v002_create_bar"), "v002 should be recorded after second run");
+}
+
+// --- Multi-phase migration test ---
+
+#[rstest]
+#[tokio::test]
+async fn migrate_second_phase_skips_already_applied_expect_ok(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    async fn up_foo(session: &Session) -> Result<(), MigrationError> {
+        execute_statements(session, "CREATE TABLE IF NOT EXISTS phase_foo (id uuid PRIMARY KEY)")
+            .await
+    }
+    async fn down_foo(session: &Session) -> Result<(), MigrationError> {
+        execute_statements(session, "DROP TABLE IF EXISTS phase_foo").await
+    }
+    async fn up_bar(session: &Session) -> Result<(), MigrationError> {
+        execute_statements(session, "CREATE TABLE IF NOT EXISTS phase_bar (id uuid PRIMARY KEY)")
+            .await
+    }
+    async fn down_bar(session: &Session) -> Result<(), MigrationError> {
+        execute_statements(session, "DROP TABLE IF EXISTS phase_bar").await
+    }
+
+    // Phase 1 migrate_all: only knows about v001
+    async fn phase1(
+        session: &Session,
+        ks: &str,
+        meta_ks: &str,
+    ) -> Result<(), MigrationError> {
+        check_missing_migrations(session, ks, meta_ks, &["v001_foo"]).await?;
+        run_migration(session, ks, meta_ks, "v001_foo", up_foo, down_foo, "source_foo").await
+    }
+
+    // Phase 2 migrate_all: knows about both; v001 must be skipped, v002 must run
+    async fn phase2(
+        session: &Session,
+        ks: &str,
+        meta_ks: &str,
+    ) -> Result<(), MigrationError> {
+        check_missing_migrations(session, ks, meta_ks, &["v001_foo", "v002_bar"]).await?;
+        run_migration(session, ks, meta_ks, "v001_foo", up_foo, down_foo, "source_foo").await?;
+        run_migration(session, ks, meta_ks, "v002_bar", up_bar, down_bar, "source_bar").await
+    }
+
+    let (session, ks) = prepared_session;
+
+    // Phase 1: first deploy — only v001 exists
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, phase1)
+        .await
+        .expect("phase 1 failed");
+
+    let after_phase1 =
+        metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+            .await
+            .expect("fetch after phase 1 failed");
+    assert!(after_phase1.contains("v001_foo"), "v001 should be recorded after phase 1");
+    assert!(!after_phase1.contains("v002_bar"), "v002 should not exist yet after phase 1");
+
+    // Phase 2: second deploy — v001 already applied, v002 is new
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, phase2)
+        .await
+        .expect("phase 2 failed");
+
+    let after_phase2 =
+        metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+            .await
+            .expect("fetch after phase 2 failed");
+    assert!(after_phase2.contains("v001_foo"), "v001 should still be recorded after phase 2");
+    assert!(after_phase2.contains("v002_bar"), "v002 should be recorded after phase 2");
+    assert_eq!(after_phase2.len(), 2, "v001 must not be duplicated");
+}
+
+// --- Concurrent lock test ---
+
+#[rstest]
+#[tokio::test]
+async fn migrate_concurrent_exactly_one_succeeds_expect_lock_not_acquired(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Sleep inside migrate_all so the lock is held long enough for the concurrent
+    // caller to reach its own lock attempt before the holder releases.
+    async fn slow_migrate_all(
+        session: &Session,
+        ks: &str,
+        meta_ks: &str,
+    ) -> Result<(), MigrationError> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        fixture_migrations::migrate_all(session, ks, meta_ks).await
+    }
+
+    let (session, ks) = prepared_session;
+
+    let (r1, r2) = tokio::join!(
+        migrate(&session, &ks, 30, METADATA_KEYSPACE, slow_migrate_all),
+        migrate(&session, &ks, 30, METADATA_KEYSPACE, slow_migrate_all),
+    );
+
+    let results = [r1, r2];
+    let ok_count = results.iter().filter(|r| r.is_ok()).count();
+    let lock_err_count = results
+        .iter()
+        .filter(|r| matches!(r, Err(MigrationError::LockNotAcquired)))
+        .count();
+
+    assert_eq!(ok_count, 1, "exactly one migrate call should succeed");
+    assert_eq!(lock_err_count, 1, "exactly one migrate call should get LockNotAcquired");
+
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 2, "no migration should be duplicated");
+}
+
+// --- Macro fixture coverage ---
+
+#[rstest]
+#[tokio::test]
+async fn migrate_empty_migrations_list_is_noop_expect_ok(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given
+    let (session, ks) = prepared_session;
+
+    // When
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_empty::migrate_all)
+        .await
+        .expect("migrate with empty list failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(done.is_empty(), "no migrations should be recorded for an empty list");
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_many_migrations_all_applied_in_order_expect_ok(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given
+    let (session, ks) = prepared_session;
+
+    // When
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("migrate with 3 migrations failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 3, "all three migrations should be recorded");
+    assert!(done.contains("v001_alpha"));
+    assert!(done.contains("v002_beta"));
+    assert!(done.contains("v003_gamma"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_many_second_run_is_noop_expect_ok(
+    #[future(awt)] prepared_session: (Session, String),
+) {
+    // Given
+    let (session, ks) = prepared_session;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("first run failed");
+
+    // When
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("second run failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 3, "repeated migrate must not duplicate records");
 }
