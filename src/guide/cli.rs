@@ -82,6 +82,7 @@
 //! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
 //! | `--user` | `SCYLLA_USER` | (none) |
 //! | `--password` | `SCYLLA_PASSWORD` | (none) |
+//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
 //! | `--bin` | | `migrate` |
 //!
 //! The `run` command is a thin wrapper; the actual migration logic runs inside your
@@ -120,6 +121,7 @@
 //! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
 //! | `--user` | `SCYLLA_USER` | (none) |
 //! | `--password` | `SCYLLA_PASSWORD` | (none) |
+//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
 //! | `--path` | | `src/migrations` |
 //!
 //! **Error conditions:**
@@ -127,3 +129,21 @@
 //! - `MigrationNotFound`: the named migration has never been applied to this keyspace.
 //!   `revalidate` will not create a record for a migration that was never run.
 //! - File not found: if `<path>/<name>.rs` does not exist, the command exits with code 1.
+//!
+//! ## `pending_migrations` — query without running
+//!
+//! The [`define_migrations!`][crate::define_migrations] macro generates a
+//! `pending_migrations` function alongside `migrate_all`. It returns the tags compiled into
+//! the binary that have not yet been recorded in the database, without running anything:
+//!
+//! ```rust,ignore
+//! let pending = migrations::pending_migrations(&session, &keyspace, METADATA_KEYSPACE).await?;
+//! if pending.is_empty() {
+//!     println!("Nothing to migrate.");
+//! } else {
+//!     println!("Pending: {:?}", pending);
+//! }
+//! ```
+//!
+//! This is useful in CI/CD pipelines for pre-deploy checks: verify what will run before
+//! committing to a deployment, or block a deploy if unexpected migrations are pending.

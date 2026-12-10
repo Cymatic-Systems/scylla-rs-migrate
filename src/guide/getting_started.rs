@@ -121,7 +121,23 @@
 //! The third argument (`300`) is the lock TTL in seconds. Set it to a value comfortably
 //! larger than your longest migration.
 //!
-//! ## 5. Standalone migration binary (optional)
+//! ## 5. Pre-deploy check (optional)
+//!
+//! The generated `migrations` module also exposes `pending_migrations`, which returns the
+//! list of compiled-in migration tags not yet recorded in the database — without running
+//! anything:
+//!
+//! ```rust,ignore
+//! let pending = migrations::pending_migrations(&session, "my_keyspace", scylla_rs_migrate::METADATA_KEYSPACE).await?;
+//! if !pending.is_empty() {
+//!     println!("Migrations to apply: {:?}", pending);
+//! }
+//! ```
+//!
+//! This is useful in CI/CD pipelines to verify what will run before committing to a
+//! deployment, or to block a rollout if unexpected migrations are queued.
+//!
+//! ## 6. Standalone migration binary (optional)
 //!
 //! For CI/CD pipelines or deployments where migrations run before the application starts,
 //! add a dedicated binary:
@@ -178,3 +194,6 @@
 //! ```bash
 //! SCYLLA_KEYSPACE=my_app cargo run --bin migrate
 //! ```
+//!
+//! Both methods forward the `SCYLLA_METADATA_KEYSPACE` environment variable to the binary
+//! if set, so the metadata keyspace can be overridden without code changes.

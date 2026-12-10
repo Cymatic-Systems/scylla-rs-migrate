@@ -126,15 +126,24 @@
 //!
 //! ## Metadata storage and replication
 //!
-//! All migration metadata is stored in the `scylla_rs_migrate` keyspace, separate from
-//! your application keyspace. Two tables are used:
+//! All migration metadata is stored in a dedicated keyspace, separate from your application
+//! keyspace. The default name is `scylla_rs_migrate`; pass a custom name as the
+//! `metadata_keyspace` argument to [`migrate`][crate::migrate] to isolate metadata for this
+//! project on a shared cluster. Three tables are used:
 //!
 //! | Table | Columns |
 //! |---|---|
-//! | `scylla_rs_migrate.migrations` | `ks, name, checksum, status, applied_at` |
-//! | `scylla_rs_migrate.migrations_metadata` | `ks, schema_version, locked_by, locked_by_host, locked_at` |
+//! | `migrations` | `ks, name, checksum, status, applied_at, schema_snapshot` |
+//! | `migrations_metadata` | `ks, schema_version, locked_by, locked_by_host, locked_at` |
+//! | `library_version` | `singleton, scylla_rs_migrate_metadata_version` |
 //!
-//! **Replication:** Both tables are created with `SimpleStrategy, replication_factor = 1`.
+//! `migrations` has one row per applied migration per managed keyspace. `schema_snapshot`
+//! is a UUID derived from the live schema immediately after that migration completed —
+//! useful for auditing what the schema looked like at each step.
+//! `library_version` has a single row that tracks the library's own internal metadata
+//! schema version; it is managed automatically and should not be modified manually.
+//!
+//! **Replication:** All tables are created with `SimpleStrategy, replication_factor = 1`.
 //! For multi-node production clusters this means metadata lives on a single replica. If
 //! that node is unavailable, `migrate` will fail. After first run, consider manually
 //! altering replication to match your cluster's topology:
@@ -144,9 +153,11 @@
 //!     WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 3};
 //! ```
 //!
+//! Replace `scylla_rs_migrate` with your custom metadata keyspace name if applicable.
+//!
 //! **Consistency:** Lock operations and schema version reads/writes use `Consistency::Quorum`.
 //! Migration execution uses whatever consistency the passed [`Session`][crate::Session] is
 //! configured with.
 //!
-//! **Keyspace isolation:** Each managed keyspace has its own row in both tables. Lock
-//! acquisition for keyspace A does not affect keyspace B.
+//! **Keyspace isolation:** Each managed keyspace has its own row in `migrations` and
+//! `migrations_metadata`. Lock acquisition for keyspace A does not affect keyspace B.

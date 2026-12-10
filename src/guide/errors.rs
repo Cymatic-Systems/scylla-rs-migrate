@@ -181,6 +181,20 @@
 //! **Cause:** Internal error during schema hash computation. If you encounter this, please
 //! report it as a bug.
 //!
+//! ## `InvalidMetadataKeyspace(name)`
+//!
+//! The metadata keyspace name passed to [`migrate`][crate::migrate] or
+//! [`revalidate_migration`][crate::revalidate_migration] contains characters that are not
+//! permitted.
+//!
+//! **Cause:** Only ASCII letters, digits, and underscores are allowed in the metadata
+//! keyspace name. The restriction exists because the name is interpolated directly into CQL
+//! format strings — anything else would be a CQL injection risk.
+//!
+//! **Response:** Use only `[a-zA-Z0-9_]` characters. The default
+//! [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] (`scylla_rs_migrate`) always passes
+//! this check.
+//!
 //! ## Driver errors (`NewSessionError`, `UseKeyspaceError`, `MetadataError`, `IntoRowsResultError`, `RowsError`, `MaybeFirstRowError`)
 //!
 //! These wrap errors from the underlying Scylla driver. Common causes:
