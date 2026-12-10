@@ -128,11 +128,12 @@ async fn create_migrations_table(
     let prepared = session
         .prepare(format!(
             "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations (
-                ks         text,
-                name       text,
-                checksum   text,
-                status     text,
-                applied_at timestamp,
+                ks              text,
+                name            text,
+                checksum        text,
+                status          text,
+                applied_at      timestamp,
+                schema_snapshot uuid,
                 PRIMARY KEY (ks, name)
             );"
         ))

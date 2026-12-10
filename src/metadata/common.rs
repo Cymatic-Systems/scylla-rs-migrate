@@ -72,11 +72,12 @@ pub async fn check_schema_consistency(
     Err(MigrationError::InvalidMigrationData)
 }
 
-/// Records a successfully applied migration `tag` with its source `checksum` for `keyspace`.
+/// Records a successfully applied migration `tag` with its source `checksum` and a snapshot
+/// of the keyspace schema as it stands after the migration completed.
 ///
 /// # Errors
 ///
-/// Returns `Err` if the INSERT query fails.
+/// Returns `Err` if computing the schema snapshot or the INSERT query fails.
 pub async fn add_successful_migration(
     session: &Session,
     keyspace: &str,
@@ -84,13 +85,16 @@ pub async fn add_successful_migration(
     tag: &str,
     checksum: &str,
 ) -> Result<(), MigrationError> {
+    let schema_snapshot = compute_current_schema_uuid(session, keyspace).await?;
+
     let prepared = session
         .prepare(format!(
-            "INSERT INTO {metadata_keyspace}.migrations (ks, name, checksum, status, applied_at)
-             VALUES (?, ?, ?, 'APPLIED', toTimestamp(now()))"
+            "INSERT INTO {metadata_keyspace}.migrations
+             (ks, name, checksum, status, applied_at, schema_snapshot)
+             VALUES (?, ?, ?, 'APPLIED', toTimestamp(now()), ?)"
         ))
         .await?;
-    session.execute(&prepared, (keyspace, tag, checksum)).await?;
+    session.execute(&prepared, (keyspace, tag, checksum, schema_snapshot)).await?;
     Ok(())
 }
 
