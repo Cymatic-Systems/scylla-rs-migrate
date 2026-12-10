@@ -88,6 +88,32 @@
 //! The `run` command is a thin wrapper; the actual migration logic runs inside your
 //! project's binary. Exit codes from the binary are forwarded.
 //!
+//! ## `baseline` — mark migrations as applied without running them
+//!
+//! ```bash
+//! scylla-rs-migrate baseline [--uri <uri>] --keyspace <ks> [--path <dir>]
+//! ```
+//!
+//! Scans `--path` for migration files, computes their checksums, and records each one as
+//! `APPLIED` in the metadata table without executing any `up` function. Already-recorded
+//! migrations are skipped. Use this when adopting an existing database. See
+//! [`guide::existing_databases`][super::existing_databases] for the full workflow.
+//!
+//! **Example:**
+//!
+//! ```bash
+//! scylla-rs-migrate baseline --keyspace my_app
+//! ```
+//!
+//! | Flag | Environment variable | Default |
+//! |---|---|---|
+//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
+//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
+//! | `--user` | `SCYLLA_USER` | (none) |
+//! | `--password` | `SCYLLA_PASSWORD` | (none) |
+//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
+//! | `--path` | | `src/migrations` |
+//!
 //! ## `status` — show recorded migration state
 //!
 //! ```bash

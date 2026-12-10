@@ -203,6 +203,40 @@ pub async fn revalidate_migration(
     metadata::common::update_migration_checksum(session, keyspace, metadata_keyspace, tag, &checksum).await
 }
 
+/// Records a migration as applied without executing its `up` function.
+///
+/// Use this to adopt migrations that describe schema that already exists in the database.
+/// If the migration is already recorded as `APPLIED`, the call is a no-op. If it is
+/// recorded as `FAILED`, returns `Err(PreviouslyFailedMigration)`.
+///
+/// The checksum is computed from `source` using the same algorithm as [`run_migration`],
+/// so a subsequent `migrate` call will verify it correctly.
+///
+/// # Errors
+///
+/// Returns `Err` if the migration is in a `FAILED` state, or if any database operation fails.
+pub async fn baseline_migration(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+    tag: &str,
+    source: &str,
+) -> Result<(), MigrationError> {
+    let state = metadata::common::fetch_migration_state(session, keyspace, metadata_keyspace, tag).await?;
+    match state {
+        Some(metadata::common::MigrationRecord::Applied { .. }) => {
+            log::debug!("Migration {} already applied, skipping baseline", tag);
+            return Ok(());
+        }
+        Some(metadata::common::MigrationRecord::Failed) => {
+            return Err(MigrationError::PreviouslyFailedMigration(tag.to_owned()));
+        }
+        None => {}
+    }
+    let checksum = compute_checksum(source);
+    metadata::common::add_successful_migration(session, keyspace, metadata_keyspace, tag, &checksum).await
+}
+
 /// Returns the subset of `known_tags` that have not yet been recorded in the database.
 ///
 /// Tags are returned in the same order they appear in `known_tags`. Tags recorded with

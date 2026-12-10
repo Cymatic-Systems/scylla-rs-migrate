@@ -2,7 +2,7 @@
 
 Schema migration library and CLI for ScyllaDB and Apache Cassandra using **Rust migration scripts**.
 
-Rust migrations give you the full language: data backfills, conditional logic, multi-step transformations, and anything else a Rust async function can do. Migration metadata is stored in a dedicated `scylla_rs_migrate` keyspace so it never pollutes your application keyspace. Schema changes are protected by a distributed CAS lock and verified with a SHA-256 schema hash after every run.
+Rust migrations give you the full language: data backfills, conditional logic, multi-step transformations, and anything else a Rust async function can do. Migration metadata is stored in a dedicated keyspace so it never pollutes your application keyspace. Schema changes are protected by a distributed CAS lock and verified with a SHA-256 schema hash after every run.
 
 ## Installation
 
@@ -61,13 +61,15 @@ Call `migrate` once at startup, before your app begins serving requests.
 
 ```rust
 use scylla::client::session_builder::SessionBuilder;
-use scylla_rs_migrate::{migrate, Session};
+use scylla_rs_migrate::{migrate, Session, METADATA_KEYSPACE};
+
+mod migrations;
 
 async fn start() -> anyhow::Result<()> {
     let inner = SessionBuilder::new().known_node("localhost:9042").build().await?;
     let session = Session::new(inner);
 
-    migrate(&session, "my_keyspace", 300, crate::migrations::migrate_all).await?;
+    migrate(&session, "my_keyspace", 300, METADATA_KEYSPACE, migrations::migrate_all).await?;
 
     // session is ready to use
     Ok(())
@@ -75,6 +77,8 @@ async fn start() -> anyhow::Result<()> {
 ```
 
 `migrate` handles everything: metadata table setup, distributed lock acquisition, schema consistency check, running pending migrations in order, rollback on failure, and lock release.
+
+The fourth argument is the metadata keyspace name. `METADATA_KEYSPACE` (`"scylla_rs_migrate"`) is the default. Pass a custom name to isolate metadata for this project on a shared cluster — see the safety docs for caveats.
 
 ## CLI
 
@@ -97,6 +101,25 @@ Custom output directory:
 scylla-rs-migrate add create_users --path db/migrations
 ```
 
+### Adopt an existing database
+
+If you are adding this library to a project with an existing schema, see the
+[**Adopting an existing database**](https://docs.rs/scylla-rs-migrate/latest/scylla_rs_migrate/guide/existing_databases/index.html)
+guide. The short version: dump the schema with `DESCRIBE KEYSPACE`, write it as the first
+migration, then run `baseline` to mark it as applied without re-creating anything.
+
+```bash
+scylla-rs-migrate baseline --keyspace my_app --path src/migrations
+```
+
+### Show migration status
+
+```bash
+scylla-rs-migrate status --keyspace my_app
+```
+
+Prints all recorded migrations with their status (`APPLIED` / `FAILED`) and timestamp. Exits with code 1 if any are in a `FAILED` state.
+
 ### Standalone migration binary
 
 Add a dedicated `migrate` binary to your project so `scylla-rs-migrate run` can invoke it:
@@ -116,7 +139,7 @@ path = "src/bin/migrate.rs"
 // src/bin/migrate.rs
 use scylla_rs_migrate::{
     cli::{connect, Config},
-    migrate,
+    migrate, METADATA_KEYSPACE,
 };
 
 mod migrations {
@@ -131,10 +154,11 @@ async fn main() {
         user: std::env::var("SCYLLA_USER").ok(),
         password: std::env::var("SCYLLA_PASSWORD").ok(),
         lock_timeout_secs: 300,
+        metadata_keyspace: METADATA_KEYSPACE.to_owned(),
     };
 
     let session = connect(&config).await.expect("connection failed");
-    migrate(&session, &config.keyspace, config.lock_timeout_secs, migrations::migrate_all)
+    migrate(&session, &config.keyspace, config.lock_timeout_secs, &config.metadata_keyspace, migrations::migrate_all)
         .await
         .expect("migration failed");
 }
@@ -189,12 +213,13 @@ pub async fn down(session: &Session) -> Result<(), MigrationError> {
 
 ## How it works
 
-- **Metadata keyspace**: `migrations` and `migrations_metadata` tables live in the `scylla_rs_migrate` keyspace, separate from your application data.
-- **Schema hash**: Before each run, the current schema is serialised to a deterministic JSON representation (all tables, views, and UDTs, sorted) and hashed with SHA-256. The hash is compared against the value stored after the last run. A mismatch means the schema was changed outside of migrations and the run is aborted.
-- **Distributed lock**: A CAS lock with TTL prevents multiple application instances from running migrations concurrently. If the lock holder crashes, the TTL ensures the lock eventually expires and another instance can proceed.
-- **Automatic rollback**: When a migration's `up` fails, `down` is called automatically before the error is returned.
+- **Metadata keyspace**: three tables (`migrations`, `migrations_metadata`, and `library_version`) live in a dedicated keyspace (default: `scylla_rs_migrate`), separate from your application data. The name is configurable per `migrate` call.
+- **Schema hash**: before each run, the current keyspace schema is serialized to a deterministic JSON representation and hashed with SHA-256. The hash is compared against the value stored after the last run. A mismatch means the schema was changed outside of migrations and the run is aborted.
+- **Distributed lock**: a CAS lock with TTL prevents multiple application instances from running migrations concurrently. The lock records the holder's hostname and PID. If the lock holder crashes, the TTL ensures the lock eventually expires and another instance can proceed.
+- **Automatic rollback**: when a migration's `up` fails, `down` is called automatically before the error is returned. If `down` also fails, the migration is recorded as `FAILED` and subsequent runs abort immediately with a clear error.
+- **Integrity checks**: each migration's source file is hashed at compile time (via the Rust token stream, so formatting and comments are ignored). The hash is stored on first apply and verified on every subsequent run.
 - **Idempotent runner**: `run_migration` checks whether a migration tag has already been recorded before executing, so re-running `migrate_all` is always safe.
-- **Compile-time macro**: `define_migrations!` generates `mod` declarations and `migrate_all` at compile time. In explicit list mode the CLI manages the list. In discovery mode the directory is scanned automatically.
+- **Compile-time macro**: `define_migrations!` generates `mod` declarations, `migrate_all`, and `pending_migrations` at compile time.
 
 ## Troubleshooting
 

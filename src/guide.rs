@@ -3,6 +3,7 @@
 //! | Guide | Contents |
 //! |---|---|
 //! | [`getting_started`] | Full setup: writing, registering, and running migrations |
+//! | [`existing_databases`] | Adopting an existing schema: dump, write initial migration, baseline |
 //! | [`best_practices`] | Self-contained scripts, defensive `down`, idempotent `up`, immutability |
 //! | [`define_migrations`] | The macro: explicit list vs discovery mode, naming, what gets generated |
 //! | [`safety`] | Distributed lock, schema hash, automatic rollback, consistency |
@@ -12,6 +13,7 @@
 //! | [`errors`] | Every `MigrationError` variant: cause and response |
 
 pub mod best_practices;
+pub mod existing_databases;
 pub mod cli;
 pub mod define_migrations;
 pub mod errors;

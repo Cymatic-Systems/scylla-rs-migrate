@@ -42,6 +42,28 @@ enum Command {
         #[arg(long, default_value = "migrate")]
         bin: String,
     },
+    /// Mark existing migrations as applied without running their `up` functions
+    Baseline {
+        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
+        uri: String,
+
+        #[arg(long, env = "SCYLLA_KEYSPACE")]
+        keyspace: String,
+
+        #[arg(long, env = "SCYLLA_USER")]
+        user: Option<String>,
+
+        #[arg(long, env = "SCYLLA_PASSWORD")]
+        password: Option<String>,
+
+        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
+        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
+        metadata_keyspace: String,
+
+        /// Directory containing the migration source files (default: `src/migrations`)
+        #[arg(long, default_value = "src/migrations")]
+        path: PathBuf,
+    },
     /// Show applied and failed migrations recorded in the database
     Status {
         #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
@@ -95,6 +117,10 @@ async fn main() {
         Command::Add { name, path } => cmd_add(&name, &path),
         Command::Run { uri, keyspace, user, password, metadata_keyspace, bin } => {
             cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &bin);
+        }
+        Command::Baseline { uri, keyspace, user, password, metadata_keyspace, path } => {
+            cmd_baseline(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
+                .await;
         }
         Command::Status { uri, keyspace, user, password, metadata_keyspace } => {
             cmd_status(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace)
@@ -289,6 +315,101 @@ fn render_explicit_mod_rs(idents: &[String]) -> String {
     }
     out.push_str("];\n");
     out
+}
+
+async fn cmd_baseline(
+    uri: &str,
+    keyspace: &str,
+    user: Option<&str>,
+    password: Option<&str>,
+    metadata_keyspace: &str,
+    path: &PathBuf,
+) {
+    let config = cli::Config {
+        uri: uri.to_owned(),
+        keyspace: keyspace.to_owned(),
+        user: user.map(str::to_owned),
+        password: password.map(str::to_owned),
+        lock_timeout_secs: 300,
+        metadata_keyspace: metadata_keyspace.to_owned(),
+    };
+    let session = cli::connect(&config).await.unwrap_or_else(|e| {
+        eprintln!("Failed to connect to {uri}: {e}");
+        process::exit(1);
+    });
+
+    scylla_rs_migrate::metadata::setup::execute(&session, keyspace, metadata_keyspace)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to set up metadata tables: {e}");
+            process::exit(1);
+        });
+
+    let mut entries: Vec<(String, std::path::PathBuf)> = fs::read_dir(path)
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to read directory {}: {e}", path.display());
+            process::exit(1);
+        })
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if name == "mod.rs" || name == "lib.rs" || name == "main.rs" {
+                return None;
+            }
+            if !name.ends_with(".rs") {
+                return None;
+            }
+            let stem = name.trim_end_matches(".rs").to_owned();
+            let tag = module_name_from_stem(&stem);
+            Some((tag, e.path()))
+        })
+        .collect();
+
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    if entries.is_empty() {
+        println!("No migration files found in {}.", path.display());
+        return;
+    }
+
+    let mut baselined = 0usize;
+    let mut skipped = 0usize;
+
+    for (tag, file_path) in &entries {
+        let source = fs::read_to_string(file_path).unwrap_or_else(|e| {
+            eprintln!("Failed to read {}: {e}", file_path.display());
+            process::exit(1);
+        });
+
+        let already_recorded = scylla_rs_migrate::metadata::common::fetch_migration_state(
+            &session, keyspace, metadata_keyspace, tag,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to query state for '{tag}': {e}");
+            process::exit(1);
+        })
+        .is_some();
+
+        if already_recorded {
+            println!("  SKIPPED    {tag}  (already recorded)");
+            skipped += 1;
+            continue;
+        }
+
+        scylla_rs_migrate::baseline_migration(&session, keyspace, metadata_keyspace, tag, &source)
+            .await
+            .unwrap_or_else(|e| {
+                eprintln!("Failed to baseline '{tag}': {e}");
+                process::exit(1);
+            });
+
+        println!("  BASELINED  {tag}");
+        baselined += 1;
+    }
+
+    println!("\n{baselined} baselined, {skipped} skipped.");
 }
 
 async fn cmd_status(

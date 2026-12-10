@@ -38,6 +38,7 @@
 //! | Guide | Contents |
 //! |---|---|
 //! | [`guide::getting_started`] | Full setup: writing, registering, and running migrations |
+//! | [`guide::existing_databases`] | Adopting an existing schema: dump, write initial migration, baseline |
 //! | [`guide::best_practices`] | Self-contained scripts, defensive `down`, idempotent `up`, immutability |
 //! | [`guide::define_migrations`] | The macro: explicit list vs discovery mode, naming, what gets generated |
 //! | [`guide::safety`] | Distributed lock, schema hash, automatic rollback, consistency |
@@ -58,5 +59,5 @@ pub use eachmodule::define_migrations;
 pub use eachmodule::template;
 pub use metadata::migration_errors::MigrationError;
 pub use metadata::METADATA_KEYSPACE;
-pub use migration::{check_missing_migrations, compute_checksum, execute_statements, get_pending_migrations, migrate, revalidate_migration, run_migration};
+pub use migration::{baseline_migration, check_missing_migrations, compute_checksum, execute_statements, get_pending_migrations, migrate, revalidate_migration, run_migration};
 pub use scylla_session_wrapper::Session;
