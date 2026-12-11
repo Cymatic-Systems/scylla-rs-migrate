@@ -82,6 +82,28 @@ enum Command {
         #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
         metadata_keyspace: String,
     },
+    /// Update stored checksums for all applied migrations in a directory
+    RevalidateAll {
+        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
+        uri: String,
+
+        #[arg(long, env = "SCYLLA_KEYSPACE")]
+        keyspace: String,
+
+        #[arg(long, env = "SCYLLA_USER")]
+        user: Option<String>,
+
+        #[arg(long, env = "SCYLLA_PASSWORD")]
+        password: Option<String>,
+
+        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
+        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
+        metadata_keyspace: String,
+
+        /// Directory containing the migration source files (default: `src/migrations`)
+        #[arg(long, default_value = "src/migrations")]
+        path: PathBuf,
+    },
     /// Update the stored checksum for a migration whose source was intentionally changed
     Revalidate {
         /// Name of the migration to revalidate, e.g. `v202411201530_create_users`
@@ -117,6 +139,10 @@ async fn main() {
         Command::Add { name, path } => cmd_add(&name, &path),
         Command::Run { uri, keyspace, user, password, metadata_keyspace, bin } => {
             cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &bin);
+        }
+        Command::RevalidateAll { uri, keyspace, user, password, metadata_keyspace, path } => {
+            cmd_revalidate_all(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
+                .await;
         }
         Command::Baseline { uri, keyspace, user, password, metadata_keyspace, path } => {
             cmd_baseline(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
@@ -209,6 +235,52 @@ pub async fn down(_session: &Session) -> Result<(), MigrationError> {{
         }
         ModRsAction::Nothing => {}
     }
+}
+
+async fn connect_session(
+    uri: &str,
+    keyspace: &str,
+    user: Option<&str>,
+    password: Option<&str>,
+    metadata_keyspace: &str,
+) -> scylla_rs_migrate::Session {
+    let config = cli::Config {
+        uri: uri.to_owned(),
+        keyspace: keyspace.to_owned(),
+        user: user.map(str::to_owned),
+        password: password.map(str::to_owned),
+        lock_timeout_secs: 300,
+        metadata_keyspace: metadata_keyspace.to_owned(),
+    };
+    cli::connect(&config).await.unwrap_or_else(|e| {
+        eprintln!("Failed to connect to {uri}: {e}");
+        process::exit(1);
+    })
+}
+
+fn read_migration_entries(path: &PathBuf) -> Vec<(String, std::path::PathBuf)> {
+    let mut entries: Vec<(String, std::path::PathBuf)> = fs::read_dir(path)
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to read directory {}: {e}", path.display());
+            process::exit(1);
+        })
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if name == "mod.rs" || name == "lib.rs" || name == "main.rs" {
+                return None;
+            }
+            if !name.ends_with(".rs") {
+                return None;
+            }
+            let stem = name.trim_end_matches(".rs").to_owned();
+            let tag = module_name_from_stem(&stem);
+            Some((tag, e.path()))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
 }
 
 fn module_name_from_stem(stem: &str) -> String {
@@ -325,18 +397,7 @@ async fn cmd_baseline(
     metadata_keyspace: &str,
     path: &PathBuf,
 ) {
-    let config = cli::Config {
-        uri: uri.to_owned(),
-        keyspace: keyspace.to_owned(),
-        user: user.map(str::to_owned),
-        password: password.map(str::to_owned),
-        lock_timeout_secs: 300,
-        metadata_keyspace: metadata_keyspace.to_owned(),
-    };
-    let session = cli::connect(&config).await.unwrap_or_else(|e| {
-        eprintln!("Failed to connect to {uri}: {e}");
-        process::exit(1);
-    });
+    let session = connect_session(uri, keyspace, user, password, metadata_keyspace).await;
 
     scylla_rs_migrate::metadata::setup::execute(&session, keyspace, metadata_keyspace)
         .await
@@ -345,28 +406,7 @@ async fn cmd_baseline(
             process::exit(1);
         });
 
-    let mut entries: Vec<(String, std::path::PathBuf)> = fs::read_dir(path)
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to read directory {}: {e}", path.display());
-            process::exit(1);
-        })
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            if name == "mod.rs" || name == "lib.rs" || name == "main.rs" {
-                return None;
-            }
-            if !name.ends_with(".rs") {
-                return None;
-            }
-            let stem = name.trim_end_matches(".rs").to_owned();
-            let tag = module_name_from_stem(&stem);
-            Some((tag, e.path()))
-        })
-        .collect();
-
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let entries = read_migration_entries(path);
 
     if entries.is_empty() {
         println!("No migration files found in {}.", path.display());
@@ -419,18 +459,7 @@ async fn cmd_status(
     password: Option<&str>,
     metadata_keyspace: &str,
 ) {
-    let config = cli::Config {
-        uri: uri.to_owned(),
-        keyspace: keyspace.to_owned(),
-        user: user.map(str::to_owned),
-        password: password.map(str::to_owned),
-        lock_timeout_secs: 300,
-        metadata_keyspace: metadata_keyspace.to_owned(),
-    };
-    let session = cli::connect(&config).await.unwrap_or_else(|e| {
-        eprintln!("Failed to connect to {uri}: {e}");
-        process::exit(1);
-    });
+    let session = connect_session(uri, keyspace, user, password, metadata_keyspace).await;
 
     let prepared = session
         .prepare(format!(
@@ -523,6 +552,51 @@ fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>
     }
 }
 
+async fn cmd_revalidate_all(
+    uri: &str,
+    keyspace: &str,
+    user: Option<&str>,
+    password: Option<&str>,
+    metadata_keyspace: &str,
+    path: &PathBuf,
+) {
+    let session = connect_session(uri, keyspace, user, password, metadata_keyspace).await;
+
+    let entries = read_migration_entries(path);
+
+    if entries.is_empty() {
+        println!("No migration files found in {}.", path.display());
+        return;
+    }
+
+    let mut revalidated = 0usize;
+    let mut skipped = 0usize;
+
+    for (tag, file_path) in &entries {
+        let source = fs::read_to_string(file_path).unwrap_or_else(|e| {
+            eprintln!("Failed to read {}: {e}", file_path.display());
+            process::exit(1);
+        });
+
+        match scylla_rs_migrate::revalidate_migration(&session, keyspace, metadata_keyspace, &tag, &source).await {
+            Ok(()) => {
+                println!("  REVALIDATED  {tag}");
+                revalidated += 1;
+            }
+            Err(scylla_rs_migrate::MigrationError::MigrationNotFound(_)) => {
+                println!("  SKIPPED      {tag}  (not yet applied)");
+                skipped += 1;
+            }
+            Err(e) => {
+                eprintln!("Failed to revalidate '{tag}': {e}");
+                process::exit(1);
+            }
+        }
+    }
+
+    println!("\n{revalidated} revalidated, {skipped} skipped.");
+}
+
 async fn cmd_revalidate(
     name: &str,
     uri: &str,
@@ -538,18 +612,7 @@ async fn cmd_revalidate(
         process::exit(1);
     });
 
-    let config = cli::Config {
-        uri: uri.to_owned(),
-        keyspace: keyspace.to_owned(),
-        user: user.map(str::to_owned),
-        password: password.map(str::to_owned),
-        lock_timeout_secs: 300,
-        metadata_keyspace: metadata_keyspace.to_owned(),
-    };
-    let session = cli::connect(&config).await.unwrap_or_else(|e| {
-        eprintln!("Failed to connect to {uri}: {e}");
-        process::exit(1);
-    });
+    let session = connect_session(uri, keyspace, user, password, metadata_keyspace).await;
 
     scylla_rs_migrate::revalidate_migration(&session, keyspace, metadata_keyspace, name, &source)
         .await

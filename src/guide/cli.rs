@@ -151,6 +151,28 @@
 //! `migrations::pending_migrations()` from application code (see
 //! [`guide::cli`][super::cli#pending_migrations--query-without-running]).
 //!
+//! ## `revalidate-all` — update checksums for all applied migrations
+//!
+//! ```bash
+//! scylla-rs-migrate revalidate-all [--uri <uri>] --keyspace <ks> [--path <dir>]
+//! ```
+//!
+//! Scans `--path` for migration files and calls `revalidate` on each one that is already
+//! recorded in the database. Migrations not yet applied are silently skipped.
+//!
+//! Use this after a bulk cosmetic change to migration files — such as a repository-wide
+//! `rustfmt` pass or a comment cleanup — to bring all stored checksums up to date in one
+//! command instead of running `revalidate` once per file.
+//!
+//! | Flag | Environment variable | Default |
+//! |---|---|---|
+//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
+//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
+//! | `--user` | `SCYLLA_USER` | (none) |
+//! | `--password` | `SCYLLA_PASSWORD` | (none) |
+//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
+//! | `--path` | | `src/migrations` |
+//!
 //! ## `revalidate` — update checksum after an intentional change
 //!
 //! ```bash
