@@ -3,7 +3,7 @@ mod fixture_migrations_empty;
 mod fixture_migrations_many;
 mod helpers;
 
-use helpers::prepared_session;
+use helpers::{prepared_session_for, Backend};
 use rstest::rstest;
 use scylla_rs_migrate::{
     check_missing_migrations, execute_statements, metadata, migrate, run_migration, MigrationError,
@@ -14,10 +14,10 @@ use std::time::Duration;
 #[rstest]
 #[tokio::test]
 async fn migrate_runs_all_fixture_migrations_expect_ok(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations::migrate_all)
@@ -35,10 +35,10 @@ async fn migrate_runs_all_fixture_migrations_expect_ok(
 #[rstest]
 #[tokio::test]
 async fn migrate_errors_when_lock_held_expect_lock_not_acquired(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
     let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 30)
         .await
         .expect("failed to acquire lock")
@@ -66,7 +66,7 @@ async fn migrate_errors_when_lock_held_expect_lock_not_acquired(
 #[rstest]
 #[tokio::test]
 async fn migrate_releases_lock_on_failure_expect_error(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     async fn always_fails(
         _session: &Session,
@@ -77,7 +77,7 @@ async fn migrate_releases_lock_on_failure_expect_error(
     }
 
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
     let result = migrate(&session, &ks, 30, METADATA_KEYSPACE, always_fails).await;
     assert!(result.is_err(), "expected migrate to return an error");
 
@@ -99,7 +99,7 @@ async fn migrate_releases_lock_on_failure_expect_error(
 #[rstest]
 #[tokio::test]
 async fn migrate_second_phase_skips_already_applied_expect_ok(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     async fn up_foo(session: &Session) -> Result<(), MigrationError> {
         execute_statements(session, "CREATE TABLE IF NOT EXISTS phase_foo (id uuid PRIMARY KEY)")
@@ -116,28 +116,18 @@ async fn migrate_second_phase_skips_already_applied_expect_ok(
         execute_statements(session, "DROP TABLE IF EXISTS phase_bar").await
     }
 
-    // Phase 1 migrate_all: only knows about v001
-    async fn phase1(
-        session: &Session,
-        ks: &str,
-        meta_ks: &str,
-    ) -> Result<(), MigrationError> {
+    async fn phase1(session: &Session, ks: &str, meta_ks: &str) -> Result<(), MigrationError> {
         check_missing_migrations(session, ks, meta_ks, &["v001_foo"]).await?;
         run_migration(session, ks, meta_ks, "v001_foo", up_foo, down_foo, "source_foo").await
     }
 
-    // Phase 2 migrate_all: knows about both; v001 must be skipped, v002 must run
-    async fn phase2(
-        session: &Session,
-        ks: &str,
-        meta_ks: &str,
-    ) -> Result<(), MigrationError> {
+    async fn phase2(session: &Session, ks: &str, meta_ks: &str) -> Result<(), MigrationError> {
         check_missing_migrations(session, ks, meta_ks, &["v001_foo", "v002_bar"]).await?;
         run_migration(session, ks, meta_ks, "v001_foo", up_foo, down_foo, "source_foo").await?;
         run_migration(session, ks, meta_ks, "v002_bar", up_bar, down_bar, "source_bar").await
     }
 
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // Phase 1: first deploy — only v001 exists
     migrate(&session, &ks, 30, METADATA_KEYSPACE, phase1)
@@ -170,7 +160,7 @@ async fn migrate_second_phase_skips_already_applied_expect_ok(
 #[rstest]
 #[tokio::test]
 async fn migrate_concurrent_exactly_one_succeeds_expect_lock_not_acquired(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Sleep inside migrate_all so the lock is held long enough for the concurrent
     // caller to reach its own lock attempt before the holder releases.
@@ -183,7 +173,7 @@ async fn migrate_concurrent_exactly_one_succeeds_expect_lock_not_acquired(
         fixture_migrations::migrate_all(session, ks, meta_ks).await
     }
 
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     let (r1, r2) = tokio::join!(
         migrate(&session, &ks, 30, METADATA_KEYSPACE, slow_migrate_all),
@@ -211,10 +201,10 @@ async fn migrate_concurrent_exactly_one_succeeds_expect_lock_not_acquired(
 #[rstest]
 #[tokio::test]
 async fn migrate_empty_migrations_list_is_noop_expect_ok(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_empty::migrate_all)
@@ -231,10 +221,10 @@ async fn migrate_empty_migrations_list_is_noop_expect_ok(
 #[rstest]
 #[tokio::test]
 async fn migrate_many_migrations_all_applied_in_order_expect_ok(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
@@ -254,20 +244,20 @@ async fn migrate_many_migrations_all_applied_in_order_expect_ok(
 #[rstest]
 #[tokio::test]
 async fn migrate_many_second_run_is_noop_expect_ok(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
-    // Given
-    let (session, ks) = prepared_session;
+    // Given: all migrations already applied
+    let (session, ks) = prepared_session_for(backend).await;
     migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
         .await
         .expect("first run failed");
 
-    // When
+    // When: run again — everything should be skipped
     migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
         .await
         .expect("second run failed");
 
-    // Then
+    // Then: still exactly 3 records (no duplicates)
     let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
         .await
         .expect("failed to fetch executed migrations");

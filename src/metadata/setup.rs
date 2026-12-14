@@ -2,6 +2,7 @@ use crate::metadata;
 use crate::metadata::migration_errors::MigrationError;
 use crate::scylla_session_wrapper::Session;
 use scylla::statement::Consistency::Quorum;
+use scylla::statement::Statement;
 
 /// Current version of the library's own metadata schema.
 ///
@@ -125,20 +126,22 @@ async fn create_migrations_table(
     session: &Session,
     metadata_keyspace: &str,
 ) -> Result<(), MigrationError> {
-    let prepared = session
-        .prepare(format!(
-            "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations (
-                ks              text,
-                name            text,
-                checksum        text,
-                status          text,
-                applied_at      timestamp,
-                schema_snapshot uuid,
-                PRIMARY KEY (ks, name)
-            );"
-        ))
+    session
+        .query_unpaged(
+            format!(
+                "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations (
+                    ks              text,
+                    name            text,
+                    checksum        text,
+                    status          text,
+                    applied_at      timestamp,
+                    schema_snapshot uuid,
+                    PRIMARY KEY (ks, name)
+                );"
+            ),
+            (),
+        )
         .await?;
-    session.execute(&prepared, ()).await?;
     Ok(())
 }
 
@@ -146,19 +149,21 @@ async fn create_migrations_metadata_table(
     session: &Session,
     metadata_keyspace: &str,
 ) -> Result<(), MigrationError> {
-    let prepared = session
-        .prepare(format!(
-            "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations_metadata (
-                ks             text,
-                schema_version uuid,
-                locked_by      uuid,
-                locked_by_host text,
-                locked_at      timestamp,
-                PRIMARY KEY (ks)
-            );"
-        ))
+    session
+        .query_unpaged(
+            format!(
+                "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations_metadata (
+                    ks             text,
+                    schema_version uuid,
+                    locked_by      uuid,
+                    locked_by_host text,
+                    locked_at      timestamp,
+                    PRIMARY KEY (ks)
+                );"
+            ),
+            (),
+        )
         .await?;
-    session.execute(&prepared, ()).await?;
     Ok(())
 }
 
@@ -166,26 +171,26 @@ async fn create_library_version_table(
     session: &Session,
     metadata_keyspace: &str,
 ) -> Result<(), MigrationError> {
-    let prepared = session
-        .prepare(format!(
-            "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.library_version (
-                singleton                          boolean PRIMARY KEY,
-                scylla_rs_migrate_metadata_version int
-            );"
-        ))
+    session
+        .query_unpaged(
+            format!(
+                "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.library_version (
+                    singleton                          boolean PRIMARY KEY,
+                    scylla_rs_migrate_metadata_version int
+                );"
+            ),
+            (),
+        )
         .await?;
-    session.execute(&prepared, ()).await?;
 
     // Seed at version 0; upgrade_metadata_schema will advance it to METADATA_SCHEMA_VERSION.
-    let mut seed = session
-        .prepare(format!(
-            "INSERT INTO {metadata_keyspace}.library_version
-             (singleton, scylla_rs_migrate_metadata_version)
-             VALUES (true, 0) IF NOT EXISTS"
-        ))
-        .await?;
+    let mut seed = Statement::new(format!(
+        "INSERT INTO {metadata_keyspace}.library_version
+         (singleton, scylla_rs_migrate_metadata_version)
+         VALUES (true, 0) IF NOT EXISTS"
+    ));
     seed.set_consistency(Quorum);
-    session.execute(&seed, ()).await?;
+    session.query_unpaged(seed, ()).await?;
 
     Ok(())
 }
@@ -209,15 +214,16 @@ async fn seed_keyspace_metadata(
 }
 
 async fn create_keyspace(session: &Session, name: &str) -> Result<(), MigrationError> {
-    // Keyspace names cannot be bound as query parameters
-    let stmt = session
-        .prepare(format!(
-            "CREATE KEYSPACE IF NOT EXISTS {name} WITH replication = {{
-                'class': 'SimpleStrategy',
-                'replication_factor': 1
-            }};"
-        ))
+    session
+        .query_unpaged(
+            format!(
+                "CREATE KEYSPACE IF NOT EXISTS {name} WITH replication = {{
+                    'class': 'SimpleStrategy',
+                    'replication_factor': 1
+                }};"
+            ),
+            (),
+        )
         .await?;
-    session.execute(&stmt, ()).await?;
     Ok(())
 }

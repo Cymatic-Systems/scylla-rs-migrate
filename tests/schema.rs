@@ -1,16 +1,18 @@
 mod helpers;
 
-use helpers::{bare_session, fresh_keyspace, prepared_session};
+use helpers::{prepared_session_for, bare_session_for, fresh_keyspace, Backend};
 use rstest::rstest;
 use scylla::statement::batch::Batch;
-use scylla_rs_migrate::{metadata, MigrationError, Session, METADATA_KEYSPACE};
+use scylla_rs_migrate::{metadata, MigrationError, METADATA_KEYSPACE};
 use uuid::Uuid;
 
 #[rstest]
 #[tokio::test]
-async fn schema_check_passes_after_setup_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
+async fn schema_check_passes_after_setup_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     let result = metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE).await;
@@ -24,11 +26,11 @@ async fn schema_check_passes_after_setup_expect_ok(#[future(awt)] prepared_sessi
 #[case("CREATE TYPE {}.drift_type (field1 text, field2 int)")]
 #[tokio::test]
 async fn schema_check_fails_after_manual_change_expect_error(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
     #[case] cql_template: &'static str,
 ) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     let cql = cql_template.replace("{}", &ks);
@@ -46,11 +48,11 @@ async fn schema_check_fails_after_manual_change_expect_error(
 #[rstest]
 #[tokio::test]
 async fn check_schema_consistency_before_setup_expect_error(
-    #[future(awt)] bare_session: Session,
-    fresh_keyspace: String,
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
-    let (session, ks) = (bare_session, fresh_keyspace);
+    let session = bare_session_for(backend).await;
+    let ks = fresh_keyspace();
 
     // When
     let result = metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE).await;
@@ -65,9 +67,11 @@ async fn check_schema_consistency_before_setup_expect_error(
 
 #[rstest]
 #[tokio::test]
-async fn lock_prevents_second_acquire_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
+async fn lock_prevents_second_acquire_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
     let first = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 300)
         .await
         .expect("first lock failed");
@@ -88,9 +92,11 @@ async fn lock_prevents_second_acquire_expect_ok(#[future(awt)] prepared_session:
 
 #[rstest]
 #[tokio::test]
-async fn unlock_releases_lock_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
+async fn unlock_releases_lock_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
     let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 300)
         .await
         .expect("lock failed")
@@ -114,9 +120,11 @@ async fn unlock_releases_lock_expect_ok(#[future(awt)] prepared_session: (Sessio
 
 #[rstest]
 #[tokio::test]
-async fn unlock_with_wrong_uuid_expect_not_applied(#[future(awt)] prepared_session: (Session, String)) {
+async fn unlock_with_wrong_uuid_expect_not_applied(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
     let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 300)
         .await
         .expect("lock failed")
@@ -138,34 +146,30 @@ async fn unlock_with_wrong_uuid_expect_not_applied(#[future(awt)] prepared_sessi
 
 #[rstest]
 #[tokio::test]
-async fn session_get_ref_exposes_inner_session(#[future(awt)] bare_session: Session) {
-    // Given
-    let session = bare_session;
-
-    // When
-    let inner = session.get_ref();
-
-    // Then
-    let _ = inner.get_cluster_state();
+async fn session_get_ref_exposes_inner_session(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    let session = bare_session_for(backend).await;
+    let _ = session.get_ref().get_cluster_state();
 }
 
 #[rstest]
 #[tokio::test]
-async fn session_deref_mut_exposes_mutable_inner(#[future(awt)] bare_session: Session) {
+async fn session_deref_mut_exposes_mutable_inner(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     use std::ops::DerefMut;
-
-    // Given
-    let mut session = bare_session;
-
-    // When / Then
+    let mut session = bare_session_for(backend).await;
     let _ = session.deref_mut();
 }
 
 #[rstest]
 #[tokio::test]
-async fn session_batch_executes_successfully(#[future(awt)] prepared_session: (Session, String)) {
+async fn session_batch_executes_successfully(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, _ks) = prepared_session;
+    let (session, _ks) = prepared_session_for(backend).await;
     session
         .query_unpaged("CREATE TABLE IF NOT EXISTS batch_test (id uuid PRIMARY KEY)", &[])
         .await
@@ -188,9 +192,13 @@ async fn session_batch_executes_successfully(#[future(awt)] prepared_session: (S
 
 #[rstest]
 #[tokio::test]
-async fn schema_detects_materialized_view(#[future(awt)] prepared_session: (Session, String)) {
+// Cassandra 4 ships with materialized_views_enabled=false in cassandra.yaml and there is no
+// Docker env-var override for it, so this test is ScyllaDB-only.
+async fn schema_detects_materialized_view(
+    #[values(Backend::ScyllaDB)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
     let initial = metadata::common::compute_current_schema_uuid(&session, &ks)
         .await
         .expect("initial schema UUID failed");

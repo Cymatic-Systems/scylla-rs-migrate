@@ -1,15 +1,16 @@
 mod helpers;
 
-use helpers::{bare_session, fresh_keyspace, prepared_session};
+use helpers::{prepared_session_for, bare_session_for, fresh_keyspace, Backend};
 use rstest::rstest;
 use scylla_rs_migrate::metadata::METADATA_KEYSPACE;
-use scylla_rs_migrate::Session;
 
 #[rstest]
 #[tokio::test]
-async fn setup_creates_metadata_keyspace_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
+async fn setup_creates_metadata_keyspace_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, _ks) = prepared_session;
+    let (session, _ks) = prepared_session_for(backend).await;
 
     // When
     let row = session
@@ -30,9 +31,11 @@ async fn setup_creates_metadata_keyspace_expect_ok(#[future(awt)] prepared_sessi
 
 #[rstest]
 #[tokio::test]
-async fn setup_creates_user_keyspace_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
+async fn setup_creates_user_keyspace_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     let row = session
@@ -53,9 +56,11 @@ async fn setup_creates_user_keyspace_expect_ok(#[future(awt)] prepared_session: 
 
 #[rstest]
 #[tokio::test]
-async fn setup_creates_tracking_tables_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
+async fn setup_creates_tracking_tables_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, _ks) = prepared_session;
+    let (session, _ks) = prepared_session_for(backend).await;
 
     // When / Then
     for table in &["migrations", "migrations_metadata"] {
@@ -76,17 +81,20 @@ async fn setup_creates_tracking_tables_expect_ok(#[future(awt)] prepared_session
 
 #[rstest]
 #[tokio::test]
-async fn setup_is_idempotent_expect_ok(#[future(awt)] bare_session: Session, fresh_keyspace: String) {
+async fn setup_is_idempotent_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let session = bare_session;
+    let session = bare_session_for(backend).await;
+    let ks = fresh_keyspace();
 
     // When
-    scylla_rs_migrate::metadata::setup::execute(&session, &fresh_keyspace, METADATA_KEYSPACE)
+    scylla_rs_migrate::metadata::setup::execute(&session, &ks, METADATA_KEYSPACE)
         .await
         .expect("first setup failed");
 
     // Then
-    scylla_rs_migrate::metadata::setup::execute(&session, &fresh_keyspace, METADATA_KEYSPACE)
+    scylla_rs_migrate::metadata::setup::execute(&session, &ks, METADATA_KEYSPACE)
         .await
         .expect("second setup should not error");
 }

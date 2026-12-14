@@ -1,6 +1,6 @@
 mod helpers;
 
-use helpers::{bare_session, prepared_session};
+use helpers::{bare_session_for, prepared_session_for, Backend};
 use rstest::rstest;
 use scylla_rs_migrate::{check_missing_migrations, metadata, run_migration, MigrationError, Session, METADATA_KEYSPACE};
 
@@ -46,9 +46,11 @@ async fn down_fail_tracker(session: &Session) -> Result<(), MigrationError> {
 
 #[rstest]
 #[tokio::test]
-async fn migrate_runs_pending_migrations_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
+async fn migrate_runs_pending_migrations_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
@@ -68,9 +70,11 @@ async fn migrate_runs_pending_migrations_expect_ok(#[future(awt)] prepared_sessi
 
 #[rstest]
 #[tokio::test]
-async fn migrate_skips_already_recorded_expect_ok(#[future(awt)] prepared_session: (Session, String)) {
+async fn migrate_skips_already_recorded_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
     run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("first run failed");
@@ -90,15 +94,15 @@ async fn migrate_skips_already_recorded_expect_ok(#[future(awt)] prepared_sessio
 #[rstest]
 #[tokio::test]
 async fn migrate_errors_on_checksum_mismatch_expect_checksum_mismatch(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
-    // Given: migration applied with original source
-    let (session, ks) = prepared_session;
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
     run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_v1")
         .await
         .expect("first run failed");
 
-    // When: re-run with different source (simulates editing an applied migration file)
+    // When
     let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_v2").await;
 
     // Then
@@ -112,10 +116,10 @@ async fn migrate_errors_on_checksum_mismatch_expect_checksum_mismatch(
 #[rstest]
 #[tokio::test]
 async fn migrate_errors_on_missing_migration_expect_missing_migration(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
-    // Given: "mig_a" is applied, but the binary only declares "mig_b"
-    let (session, ks) = prepared_session;
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
     run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("setup failed");
@@ -134,15 +138,15 @@ async fn migrate_errors_on_missing_migration_expect_missing_migration(
 #[rstest]
 #[tokio::test]
 async fn migrate_no_error_when_all_applied_migrations_are_known(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
     run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
         .await
         .expect("setup failed");
 
-    // When / Then: known_tags includes every applied migration
+    // When / Then
     check_missing_migrations(&session, &ks, METADATA_KEYSPACE, &["mig_a", "mig_b"])
         .await
         .expect("should not error when all applied migrations are known");
@@ -151,16 +155,16 @@ async fn migrate_no_error_when_all_applied_migrations_are_known(
 #[rstest]
 #[tokio::test]
 async fn migrate_records_failed_state_when_down_also_fails(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
-    // When: up fails, down also fails — should record FAILED
+    // When
     let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_double_fail_2", up_fail, down_fail, "source_double_fail_2").await;
     assert!(result.is_err(), "expected error when both up and down fail");
 
-    // Then: subsequent run returns PreviouslyFailedMigration instead of retrying
+    // Then
     let result2 = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_double_fail_2", up_fail, down_fail, "source_double_fail_2").await;
     assert!(
         matches!(result2, Err(MigrationError::PreviouslyFailedMigration(_))),
@@ -172,15 +176,15 @@ async fn migrate_records_failed_state_when_down_also_fails(
 #[rstest]
 #[tokio::test]
 async fn migrate_does_not_record_failed_state_when_down_succeeds(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
-    // When: up fails but down succeeds — should NOT record anything
+    // When
     let _ = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail_recover", up_fail, down_a, "source_fail_recover").await;
 
-    // Then: migration is not in the metadata table, so it retries normally
+    // Then
     let result2 = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail_recover", up_fail, down_a, "source_fail_recover").await;
     assert!(
         !matches!(result2, Err(MigrationError::PreviouslyFailedMigration(_))),
@@ -191,15 +195,15 @@ async fn migrate_does_not_record_failed_state_when_down_succeeds(
 #[rstest]
 #[tokio::test]
 async fn migrate_errors_on_out_of_order_expect_out_of_order(
-    #[future(awt)] prepared_session: (Session, String),
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
-    // Given: "z_mig" is applied first (sorts last lexicographically)
-    let (session, ks) = prepared_session;
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
     run_migration(&session, &ks, METADATA_KEYSPACE, "z_mig", up_b, down_b, "source_z_mig")
         .await
         .expect("z_mig setup failed");
 
-    // When: attempt to run "a_mig" which sorts before "z_mig"
+    // When
     let result = run_migration(&session, &ks, METADATA_KEYSPACE, "a_mig", up_a, down_a, "source_a_mig").await;
 
     // Then
@@ -212,9 +216,11 @@ async fn migrate_errors_on_out_of_order_expect_out_of_order(
 
 #[rstest]
 #[tokio::test]
-async fn migrate_rollback_on_failure_expect_error(#[future(awt)] prepared_session: (Session, String)) {
+async fn migrate_rollback_on_failure_expect_error(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", up_fail, down_fail_tracker, "source_mig_fail").await;
@@ -241,9 +247,11 @@ async fn migrate_rollback_on_failure_expect_error(#[future(awt)] prepared_sessio
 
 #[rstest]
 #[tokio::test]
-async fn migrate_rollback_down_also_fails_expect_error(#[future(awt)] prepared_session: (Session, String)) {
+async fn migrate_rollback_down_also_fails_expect_error(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let (session, ks) = prepared_session;
+    let (session, ks) = prepared_session_for(backend).await;
 
     // When
     let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_double_fail", up_fail, down_fail, "source_mig_double_fail").await;
@@ -258,9 +266,11 @@ async fn migrate_rollback_down_also_fails_expect_error(#[future(awt)] prepared_s
 
 #[rstest]
 #[tokio::test]
-async fn execute_statements_with_invalid_cql_expect_error(#[future(awt)] bare_session: Session) {
+async fn execute_statements_with_invalid_cql_expect_error(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
     // Given
-    let session = bare_session;
+    let session = bare_session_for(backend).await;
 
     // When
     let result = scylla_rs_migrate::execute_statements(&session, "THIS IS NOT VALID CQL").await;
