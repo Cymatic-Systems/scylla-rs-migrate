@@ -1,8 +1,10 @@
 # scylla-rs-migrate
 
-Schema migration library and CLI for ScyllaDB and Apache Cassandra using **Rust migration scripts**.
+A library for performing schema migrations in ScyllaDB and Apache Cassandra using **Rust migration scripts**.
 
-Rust migrations give you the full language: data backfills, conditional logic, multi-step transformations, and anything else a Rust async function can do. Migration metadata is stored in a dedicated keyspace so it never pollutes your application keyspace. Schema changes are protected by a distributed CAS lock and verified with a SHA-256 schema hash after every run.
+This library allows you to perform complex operations during migrations using Rust code you would otherwise be unable to with just CQL scripts alone due to its several limitations in comparison to SQL: data backfills, conditional logic, multistep transformations, and anything else a Rust async function can do.
+
+The Metadata used by this library is stored in a dedicated keyspace, so it never affects your application keyspace. Schema changes are protected by a distributed CAS lock and verified with SHA-256 schema hash after every run (note: comments and whitespace are **ignored** during migration script hash calculation).
 
 ## Installation
 
@@ -13,9 +15,9 @@ scylla-rs-migrate = "0.1"
 
 ## Quick start
 
-### 1. Write a migration
+### 1. Writing a migration
 
-Each migration is a `.rs` file with `up` and `down` async functions. The filename prefix determines execution order (alphabetical / timestamp).
+Each migration is a `.rs` file which must include an `up` and `down` async function in it. The order of execution from multiple migrations is determined by the filename prefix.
 
 ```rust
 // src/migrations/v202411201530_create_users.rs
@@ -36,9 +38,12 @@ pub async fn down(session: &Session) -> Result<(), MigrationError> {
 
 ### 2. Register your migrations
 
-One macro call in `mod.rs` generates the `migrate_all` function. Two modes are available.
+There are two ways to get all the migration scripts registered, both have their own benefits and drawbacks.
 
-**Explicit list (recommended)** — you list each migration by name. The `add` command keeps this file up to date automatically:
+#### 2.1 Using an explicit list mode (recommended)
+
+The CLI automatically includes new scripts on the list for you if you use it to create a new migration. 
+However, if you are not using it, then you always need to manually include a new migration script in the list, and you could miss it by accident.
 
 ```rust
 // src/migrations/mod.rs
@@ -48,16 +53,37 @@ scylla_rs_migrate::define_migrations![
 ];
 ```
 
-**Discovery** — scans the folder at compile time, no registration needed, but requires a one-time `build.rs` to avoid stale incremental builds (see Troubleshooting):
+#### 2.2 Using file discovery mode
+
+Removes the need to specify the file list entirely, but due to incremental build caching from the Rust compiler some setup is needed to avoid this problem. See below.
 
 ```rust
 // src/migrations/mod.rs
 scylla_rs_migrate::define_migrations!("src/migrations");
 ```
+<details>
+<summary>Fixing new migration not picked up after `cargo build`</summary>
+
+Cargo's incremental compiler caches the output of proc macro, keyed on the source text of `mod.rs`. Since that file never changes when you add a migration file, Cargo reuses the stale expansion and silently omits the new migration from the binary, which results in new migration files being ignored.
+
+There are multiple ways to get around this problem:
+- Run `touch src/migrations/mod.rs` before building each time. No setup required, but easy to forget.
+- Set `CARGO_INCREMENTAL=0` before `cargo build`, this disables incremental compilation on the build.
+- Run `cargo clean`, followed by a full rebuild.
+- Add `build.rs` at your crate root for automatic invalidation on any directory change:
+
+```rust
+// build.rs
+fn main() {
+    println!("cargo:rerun-if-changed=src/migrations");
+}
+```
+
+</details>
 
 ### 3. Run at startup
 
-Call `migrate` once at startup, before your app begins serving requests.
+Call `migrate` once at startup.
 
 ```rust
 use scylla::client::session_builder::SessionBuilder;
@@ -76,9 +102,9 @@ async fn start() -> anyhow::Result<()> {
 }
 ```
 
-`migrate` handles everything: metadata table setup, distributed lock acquisition, schema consistency check, running pending migrations in order, rollback on failure, and lock release.
+The `migrate` function call handles everything: metadata table setup, distributed lock acquisition, schema consistency check, running pending migrations in order, rollback on failure, and lock release.
 
-The fourth argument is the metadata keyspace name. `METADATA_KEYSPACE` (`"scylla_rs_migrate"`) is the default. Pass a custom name to isolate metadata for this project on a shared cluster — see the safety docs for caveats.
+By default, this library uses the keyspace "scylla_rs_migrate" for storing the metadata used by migrations. You can customize it by changing the argument `METADATA_KEYSPACE` from the example above, this is useful to isolate the metadata for a given project on a shared cluster. See the safety docs for caveats.
 
 ## CLI
 
@@ -95,18 +121,17 @@ scylla-rs-migrate add create_users
 # → src/migrations/v202411201530_create_users.rs
 ```
 
-Custom output directory:
+Optionally using a custom output directory:
 
 ```bash
 scylla-rs-migrate add create_users --path db/migrations
 ```
 
-### Adopt an existing database
+### Using this library with an existing database
 
-If you are adding this library to a project with an existing schema, see the
-[**Adopting an existing database**](https://docs.rs/scylla-rs-migrate/latest/scylla_rs_migrate/guide/existing_databases/index.html)
-guide. The short version: dump the schema with `DESCRIBE KEYSPACE`, write it as the first
-migration, then run `baseline` to mark it as applied without re-creating anything.
+If you are adding this library to a project with an existing schema, see the doc guide **Adopting an existing database**.
+
+In short: you can connect to your ScyllaDB/Cassandra cluster and dump the schema with `DESCRIBE KEYSPACE`, write the output as the first migration, then run the CLI command `baseline` to mark it as applied.
 
 ```bash
 scylla-rs-migrate baseline --keyspace my_app --path src/migrations
@@ -118,17 +143,19 @@ scylla-rs-migrate baseline --keyspace my_app --path src/migrations
 scylla-rs-migrate status --keyspace my_app
 ```
 
-Prints all recorded migrations with their status (`APPLIED` / `FAILED`) and timestamp. Exits with code 1 if any are in a `FAILED` state.
+This command shows all recorded migrations and their status (either `APPLIED` or `FAILED`) with the timestamp of when it was executed. The command exits with code 1 if any migrations have a `FAILED` state.
 
 ### Standalone migration binary
 
-Add a dedicated `migrate` binary to your project so `scylla-rs-migrate run` can invoke it:
+By adding a dedicated `migrate` binary to your project, you can invoke the library with `scylla-rs-migrate run`:
 
 ```toml
 # Cargo.toml
 [dependencies]
 scylla-rs-migrate = { version = "0.1", features = ["cli"] }
 tokio = { version = "1", features = ["full"] }
+# Allows 'clap' pass along the params directly to the library
+clap = { version = "4", features = ["derive"] }
 
 [[bin]]
 name = "migrate"
@@ -137,108 +164,85 @@ path = "src/bin/migrate.rs"
 
 ```rust
 // src/bin/migrate.rs
-use scylla_rs_migrate::{
-    cli::{connect, Config},
-    migrate, METADATA_KEYSPACE,
-};
+use clap::Parser;
+use scylla_rs_migrate::cli::{run, Config};
 
+// Normally this would be placed in a file, but you can leave it like this for simplicity.
 mod migrations {
     scylla_rs_migrate::define_migrations!("src/migrations");
 }
 
+// This lets clap deal with the params the library supports automatically
+#[derive(Parser)]
+struct Args {
+    #[command(flatten)]
+    config: Config,
+}
+
 #[tokio::main]
 async fn main() {
-    let config = Config {
-        uri: std::env::var("SCYLLA_URI").unwrap_or_else(|_| "localhost:9042".into()),
-        keyspace: std::env::var("SCYLLA_KEYSPACE").expect("SCYLLA_KEYSPACE required"),
-        user: std::env::var("SCYLLA_USER").ok(),
-        password: std::env::var("SCYLLA_PASSWORD").ok(),
-        lock_timeout_secs: 300,
-        metadata_keyspace: METADATA_KEYSPACE.to_owned(),
-    };
-
-    let session = connect(&config).await.expect("connection failed");
-    migrate(&session, &config.keyspace, config.lock_timeout_secs, &config.metadata_keyspace, migrations::migrate_all)
+    let args = Args::parse();
+    run(args.config, migrations::migrate_all)
         .await
         .expect("migration failed");
 }
 ```
 
-Run via the CLI tool:
+You can run it via the CLI tool:
 
 ```bash
-scylla-rs-migrate run --uri localhost:9042 --keyspace my_app
-# or with credentials
 scylla-rs-migrate run --uri localhost:9042 --keyspace my_app --user admin --password secret
 ```
 
-Or directly with environment variables:
+## Running complex migrations
 
-```bash
-SCYLLA_URI=localhost:9042 SCYLLA_KEYSPACE=my_app cargo run --bin migrate
-```
-
-## Complex migrations
-
-For migrations that go beyond DDL, use the full Rust async context: query existing rows, transform data, run conditional logic.
+For migrations that go beyond simple CQL one-liners (e.g.: creating/dropping tables), use the full Rust async context: query existing rows, transform data, run conditional logic.
 
 ```rust
+use scylla::statement::batch::{Batch, BatchType};
 use scylla_rs_migrate::{MigrationError, Session};
 
 pub async fn up(session: &Session) -> Result<(), MigrationError> {
     session
-        .query_unpaged("ALTER TABLE users ADD verified boolean", &[])
+        .query_unpaged("ALTER TABLE users ADD email_verified boolean", &[])
         .await?;
 
-    // backfill: mark all existing users as verified
+    // Set all users 'email_verified' to true
+    let prepared = session
+        .prepare("UPDATE users SET email_verified = true WHERE id = ?")
+        .await?;
+
     let rows = session
         .query_unpaged("SELECT id FROM users", &[])
         .await?
         .into_rows_result()?;
 
-    for row in rows.rows::<(uuid::Uuid,)>()? {
-        let (id,) = row?;
-        session
-            .query_unpaged("UPDATE users SET verified = true WHERE id = ?", (id,))
-            .await?;
+    let ids: Vec<(uuid::Uuid,)> = rows.rows::<(uuid::Uuid,)>()?.collect::<Result<_, _>>()?;
+
+    // ideally when making changes to lots of rows its best to use batches
+    for chunk in ids.chunks(100) {
+        // in this specific example unlogged batches are fine, because if it fails midway `down` get called.
+        // if you're making changes like this that cannot be reversed with `down` easily, consider using logged batch.
+        let mut batch = Batch::new(BatchType::Unlogged);
+        chunk.iter().for_each(|_| batch.append_statement(prepared.clone()));
+        session.batch(&batch, chunk).await?;
     }
 
     Ok(())
 }
 
 pub async fn down(session: &Session) -> Result<(), MigrationError> {
-    scylla_rs_migrate::execute_statements(session, "ALTER TABLE users DROP verified").await
+    scylla_rs_migrate::execute_statements(session, "ALTER TABLE users DROP email_verified").await
 }
 ```
 
-## How it works
+It is highly recommended that each migration file is self-contained, to avoid unpredictable side effects. For more details, see the doc guide **Best practices**.
 
-- **Metadata keyspace**: three tables (`migrations`, `migrations_metadata`, and `library_version`) live in a dedicated keyspace (default: `scylla_rs_migrate`), separate from your application data. The name is configurable per `migrate` call.
-- **Schema hash**: before each run, the current keyspace schema is serialized to a deterministic JSON representation and hashed with SHA-256. The hash is compared against the value stored after the last run. A mismatch means the schema was changed outside of migrations and the run is aborted.
-- **Distributed lock**: a CAS lock with TTL prevents multiple application instances from running migrations concurrently. The lock records the holder's hostname and PID. If the lock holder crashes, the TTL ensures the lock eventually expires and another instance can proceed.
-- **Automatic rollback**: when a migration's `up` fails, `down` is called automatically before the error is returned. If `down` also fails, the migration is recorded as `FAILED` and subsequent runs abort immediately with a clear error.
-- **Integrity checks**: each migration's source file is hashed at compile time (via the Rust token stream, so formatting and comments are ignored). The hash is stored on first apply and verified on every subsequent run.
-- **Idempotent runner**: `run_migration` checks whether a migration tag has already been recorded before executing, so re-running `migrate_all` is always safe.
-- **Compile-time macro**: `define_migrations!` generates `mod` declarations, `migrate_all`, and `pending_migrations` at compile time.
+# Contributing
 
-## Troubleshooting
+Contributions are welcome. Feel free to submit a Pull Request, but please avoid submitting massive PRs (>1000 changes). For major changes, please open an issue first to discuss what you would like to change or get implemented.
 
-### New migration not picked up after `cargo build` (discovery mode, local development only)
+# License
 
-This does not affect explicit list mode. In discovery mode, Cargo's incremental compiler caches proc macro output keyed on the source text of `mod.rs`. That file never changes when you add a migration file, so Cargo can reuse the stale expansion and silently omit the new migration from the binary. CI and any clean build are unaffected.
-
-**Options, from lightest to most automatic:**
-
-- `touch src/migrations/mod.rs` before building. No setup required, but easy to forget.
-- `CARGO_INCREMENTAL=0 cargo build` to disable incremental compilation for that build.
-- `cargo clean` followed by a full rebuild.
-- Add a `build.rs` at your crate root for automatic invalidation on any directory change:
-
-```rust
-// build.rs
-fn main() {
-    println!("cargo:rerun-if-changed=src/migrations");
-}
-```
-
-Adjust the path to match the argument passed to `define_migrations!`.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
