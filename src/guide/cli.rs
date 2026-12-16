@@ -60,7 +60,7 @@
 //! ## `run` — run pending migrations
 //!
 //! ```bash
-//! scylla-rs-migrate run [--uri <uri>] --keyspace <ks> [--user <u>] [--password <p>] [--bin <name>]
+//! scylla-rs-migrate run [--uri <uri>] --keyspace <ks> [--user <u>] [--password <p>] [--bin <name>] [--limit <n>]
 //! ```
 //!
 //! Invokes `cargo run --bin <bin> --` with connection details passed as environment
@@ -72,6 +72,7 @@
 //! ```bash
 //! scylla-rs-migrate run --keyspace my_app
 //! scylla-rs-migrate run --keyspace my_app --uri scylla.internal:9042 --user admin --password secret
+//! scylla-rs-migrate run --keyspace my_app --limit 1   # apply only the next pending migration
 //! ```
 //!
 //! All flags accept environment variables as alternatives:
@@ -84,6 +85,12 @@
 //! | `--password` | `SCYLLA_PASSWORD` | (none) |
 //! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
 //! | `--bin` | | `migrate` |
+//! | `--limit <n>` | `SCYLLA_MIGRATE_LIMIT` | (none — apply all) |
+//!
+//! When `--limit N` is set, the tool passes `SCYLLA_MIGRATE_LIMIT=N` to the migration
+//! binary. The binary must check this variable and call [`cli::run_partial`][crate::cli::run_partial]
+//! instead of [`cli::run`][crate::cli::run] when it is present. See
+//! [`guide::getting_started`][super::getting_started] for the wiring example.
 //!
 //! The `run` command is a thin wrapper; the actual migration logic runs inside your
 //! project's binary. Exit codes from the binary are forwarded.
@@ -215,6 +222,38 @@
 //!   `revalidate` will not create a record for a migration that was never run.
 //! - File not found: if `<path>/<name>.rs` does not exist, the command exits with code 1.
 //!
+//! ## `rollback` — roll back the last N applied migrations
+//!
+//! ```bash
+//! scylla-rs-migrate rollback [--uri <uri>] --keyspace <ks> [--count <n>] [--bin <name>]
+//! ```
+//!
+//! Invokes `cargo run --bin <bin> --` with `SCYLLA_ROLLBACK_COUNT=N` set in the environment.
+//! The migration binary must check this variable and call [`cli::rollback`][crate::cli::rollback]
+//! when it is present. See [`guide::getting_started`][super::getting_started] for the wiring
+//! example.
+//!
+//! Migrations are rolled back in reverse order: the most recently applied migration is
+//! undone first. Each rollback runs the migration's `down` function and removes its record
+//! from the metadata table.
+//!
+//! **Example:**
+//!
+//! ```bash
+//! scylla-rs-migrate rollback --keyspace my_app           # roll back the last 1 migration
+//! scylla-rs-migrate rollback --keyspace my_app --count 3 # roll back the last 3
+//! ```
+//!
+//! | Flag | Environment variable | Default |
+//! |---|---|---|
+//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
+//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
+//! | `--user` | `SCYLLA_USER` | (none) |
+//! | `--password` | `SCYLLA_PASSWORD` | (none) |
+//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
+//! | `--count <n>` | `SCYLLA_ROLLBACK_COUNT` | `1` |
+//! | `--bin` | | `migrate` |
+//!
 //! ## `pending_migrations` — query without running
 //!
 //! The [`define_migrations!`][crate::define_migrations] macro generates a
@@ -232,3 +271,61 @@
 //!
 //! This is useful in CI/CD pipelines for pre-deploy checks: verify what will run before
 //! committing to a deployment, or block a deploy if unexpected migrations are pending.
+//!
+//! ## Partial apply and rollback — library API
+//!
+//! The [`define_migrations!`][crate::define_migrations] macro generates two additional
+//! functions alongside `migrate_all`:
+//!
+//! | Generated function | What it does |
+//! |---|---|
+//! | `migrate_up(session, ks, metadata_ks, n)` | Apply the next N pending migrations |
+//! | `migrate_down(session, ks, metadata_ks, n)` | Roll back the last N applied migrations in reverse order |
+//!
+//! These are the building blocks for partial apply and rollback. Use them directly in
+//! application code, or wire them into your standalone migration binary so the CLI
+//! commands work:
+//!
+//! ```rust,ignore
+//! // src/bin/migrate.rs — extended to handle partial apply and rollback
+//! use scylla_rs_migrate::cli::{self, Config};
+//!
+//! mod migrations {
+//!     scylla_rs_migrate::define_migrations![
+//!         v202411201530_create_users,
+//!         v202411201531_add_email,
+//!     ];
+//! }
+//!
+//! #[tokio::main]
+//! async fn main() {
+//!     let config = Config {
+//!         uri: std::env::var("SCYLLA_URI").unwrap_or_else(|_| "localhost:9042".into()),
+//!         keyspace: std::env::var("SCYLLA_KEYSPACE").expect("SCYLLA_KEYSPACE required"),
+//!         user: std::env::var("SCYLLA_USER").ok(),
+//!         password: std::env::var("SCYLLA_PASSWORD").ok(),
+//!         lock_timeout_secs: 300,
+//!         metadata_keyspace: scylla_rs_migrate::METADATA_KEYSPACE.to_owned(),
+//!     };
+//!
+//!     if let Ok(raw) = std::env::var("SCYLLA_ROLLBACK_COUNT") {
+//!         let count: usize = raw.parse().expect("SCYLLA_ROLLBACK_COUNT must be a number");
+//!         cli::rollback(config, count, migrations::migrate_down)
+//!             .await
+//!             .expect("rollback failed");
+//!     } else if let Ok(raw) = std::env::var("SCYLLA_MIGRATE_LIMIT") {
+//!         let limit: usize = raw.parse().expect("SCYLLA_MIGRATE_LIMIT must be a number");
+//!         cli::run_partial(config, limit, migrations::migrate_up)
+//!             .await
+//!             .expect("partial migrate failed");
+//!     } else {
+//!         cli::run(config, migrations::migrate_all)
+//!             .await
+//!             .expect("migrate failed");
+//!     }
+//! }
+//! ```
+//!
+//! [`cli::run_partial`][crate::cli::run_partial] and [`cli::rollback`][crate::cli::rollback]
+//! acquire the same distributed lock as [`cli::run`][crate::cli::run], so they are safe to
+//! call concurrently with other migration processes.

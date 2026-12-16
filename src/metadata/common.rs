@@ -213,6 +213,26 @@ pub async fn update_migration_metadata(
     Ok(())
 }
 
+/// Removes the metadata record for `tag` from `keyspace`.
+///
+/// # Errors
+///
+/// Returns `Err` if the DELETE query fails.
+pub async fn delete_migration_record(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+    tag: &str,
+) -> Result<(), MigrationError> {
+    let prepared = session
+        .prepare(format!(
+            "DELETE FROM {metadata_keyspace}.migrations WHERE ks = ? AND name = ?"
+        ))
+        .await?;
+    session.execute(&prepared, (keyspace, tag)).await?;
+    Ok(())
+}
+
 /// Returns the set of migration tags already applied to `keyspace`.
 ///
 /// # Errors

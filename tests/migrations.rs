@@ -2,7 +2,7 @@ mod helpers;
 
 use helpers::{bare_session_for, prepared_session_for, Backend};
 use rstest::rstest;
-use scylla_rs_migrate::{check_missing_migrations, metadata, run_migration, MigrationError, Session, METADATA_KEYSPACE};
+use scylla_rs_migrate::{check_missing_migrations, metadata, rollback_migration, run_migration, MigrationError, Session, METADATA_KEYSPACE};
 
 async fn up_a(session: &Session) -> Result<(), MigrationError> {
     scylla_rs_migrate::execute_statements(
@@ -262,6 +262,86 @@ async fn migrate_rollback_down_also_fails_expect_error(
         "expected down's error to be propagated, got {:?}",
         result
     );
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_migration_removes_record_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
+        .await
+        .expect("migration failed");
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(done.contains("mig_a"));
+
+    // When
+    rollback_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", down_a)
+        .await
+        .expect("rollback failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(!done.contains("mig_a"), "record should be deleted after rollback");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_migration_calls_down_function_expect_side_effects(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
+        .await
+        .expect("migration failed");
+
+    // When
+    rollback_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", down_a)
+        .await
+        .expect("rollback failed");
+
+    // Then
+    let result = session
+        .query_unpaged(
+            format!("SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'test_table_a'"),
+            &[],
+        )
+        .await
+        .expect("query failed")
+        .into_rows_result()
+        .expect("rows result failed")
+        .maybe_first_row::<(String,)>()
+        .expect("failed to get row");
+    assert!(result.is_none(), "test_table_a should be dropped after rollback");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_migration_error_propagates_expect_err(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
+        .await
+        .expect("migration failed");
+
+    // When
+    let result = rollback_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", down_fail).await;
+
+    // Then
+    assert!(result.is_err(), "expected error from failing down");
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(done.contains("mig_a"), "record should remain when rollback fails");
 }
 
 #[rstest]

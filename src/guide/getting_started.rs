@@ -80,9 +80,17 @@
 //! ];
 //! ```
 //!
-//! This macro generates `mod` declarations for each entry and a `pub async fn migrate_all`
-//! that runs them in the listed order. See [`guide::define_migrations`][super::define_migrations]
-//! for details on explicit list vs discovery mode.
+//! This macro generates `mod` declarations for each entry and several `pub async fn` helpers:
+//!
+//! | Generated function | What it does |
+//! |---|---|
+//! | `migrate_all(session, ks, metadata_ks)` | Run all pending migrations |
+//! | `migrate_up(session, ks, metadata_ks, n)` | Run at most N pending migrations |
+//! | `migrate_down(session, ks, metadata_ks, n)` | Roll back the last N applied migrations |
+//! | `pending_migrations(session, ks, metadata_ks)` | List pending tags without running |
+//!
+//! See [`guide::define_migrations`][super::define_migrations] for details on explicit list
+//! vs discovery mode.
 //!
 //! ## 4. Run at application startup
 //!
@@ -155,8 +163,7 @@
 //!
 //! ```rust,ignore
 //! // src/bin/migrate.rs
-//! use scylla_rs_migrate::cli::{connect, Config};
-//! use scylla_rs_migrate::migrate;
+//! use scylla_rs_migrate::cli::{self, Config};
 //!
 //! mod migrations {
 //!     scylla_rs_migrate::define_migrations![
@@ -176,24 +183,39 @@
 //!         metadata_keyspace: scylla_rs_migrate::METADATA_KEYSPACE.to_owned(),
 //!     };
 //!
-//!     let session = connect(&config).await.expect("connection failed");
-//!     migrate(&session, &config.keyspace, config.lock_timeout_secs, &config.metadata_keyspace, migrations::migrate_all)
-//!         .await
-//!         .expect("migration failed");
+//!     if let Ok(raw) = std::env::var("SCYLLA_ROLLBACK_COUNT") {
+//!         let count: usize = raw.parse().expect("SCYLLA_ROLLBACK_COUNT must be a number");
+//!         cli::rollback(config, count, migrations::migrate_down)
+//!             .await
+//!             .expect("rollback failed");
+//!     } else if let Ok(raw) = std::env::var("SCYLLA_MIGRATE_LIMIT") {
+//!         let limit: usize = raw.parse().expect("SCYLLA_MIGRATE_LIMIT must be a number");
+//!         cli::run_partial(config, limit, migrations::migrate_up)
+//!             .await
+//!             .expect("partial migrate failed");
+//!     } else {
+//!         cli::run(config, migrations::migrate_all)
+//!             .await
+//!             .expect("migration failed");
+//!     }
 //! }
 //! ```
 //!
 //! Run it via the CLI tool:
 //!
 //! ```bash
-//! scylla-rs-migrate run --keyspace my_app
+//! scylla-rs-migrate run --keyspace my_app            # apply all pending
+//! scylla-rs-migrate run --keyspace my_app --limit 1  # apply only the next 1
+//! scylla-rs-migrate rollback --keyspace my_app        # roll back the last 1
+//! scylla-rs-migrate rollback --keyspace my_app --count 3  # roll back the last 3
 //! ```
 //!
 //! Or directly:
 //!
 //! ```bash
 //! SCYLLA_KEYSPACE=my_app cargo run --bin migrate
+//! SCYLLA_KEYSPACE=my_app SCYLLA_MIGRATE_LIMIT=1 cargo run --bin migrate
+//! SCYLLA_KEYSPACE=my_app SCYLLA_ROLLBACK_COUNT=1 cargo run --bin migrate
 //! ```
 //!
-//! Both methods forward the `SCYLLA_METADATA_KEYSPACE` environment variable to the binary
-//! if set, so the metadata keyspace can be overridden without code changes.
+//! The env vars are forwarded automatically by the CLI tool when set.

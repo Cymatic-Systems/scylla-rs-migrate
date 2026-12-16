@@ -6,8 +6,8 @@ mod helpers;
 use helpers::{prepared_session_for, Backend};
 use rstest::rstest;
 use scylla_rs_migrate::{
-    check_missing_migrations, execute_statements, metadata, migrate, run_migration, MigrationError,
-    Session, METADATA_KEYSPACE,
+    check_missing_migrations, execute_statements, metadata, migrate, migrate_partial, rollback,
+    run_migration, MigrationError, Session, METADATA_KEYSPACE,
 };
 use std::time::Duration;
 
@@ -239,6 +239,175 @@ async fn migrate_many_migrations_all_applied_in_order_expect_ok(
     assert!(done.contains("v001_alpha"));
     assert!(done.contains("v002_beta"));
     assert!(done.contains("v003_gamma"));
+}
+
+// Partial apply
+
+#[rstest]
+#[tokio::test]
+async fn migrate_partial_applies_only_n_pending_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+
+    // When
+    migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_up)
+        .await
+        .expect("partial migrate failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 1, "only 1 migration should be applied");
+    assert!(done.contains("v001_alpha"), "v001 should be the first applied");
+    assert!(!done.contains("v002_beta"), "v002 should not be applied yet");
+    assert!(!done.contains("v003_gamma"), "v003 should not be applied yet");
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_partial_applies_remaining_on_second_call_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_up)
+        .await
+        .expect("first partial migrate failed");
+
+    // When
+    migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 2, fixture_migrations_many::migrate_up)
+        .await
+        .expect("second partial migrate failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 3, "all 3 migrations should now be applied");
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_partial_with_count_exceeding_pending_applies_all_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+
+    // When
+    migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 100, fixture_migrations_many::migrate_up)
+        .await
+        .expect("partial migrate failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 3, "all pending migrations should be applied when count > pending");
+}
+
+// Partial rollback
+
+#[rstest]
+#[tokio::test]
+async fn rollback_removes_last_applied_migration_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("migrate failed");
+
+    // When
+    rollback(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_down)
+        .await
+        .expect("rollback failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 2, "2 migrations should remain after rolling back 1");
+    assert!(done.contains("v001_alpha"), "v001 should remain");
+    assert!(done.contains("v002_beta"), "v002 should remain");
+    assert!(!done.contains("v003_gamma"), "v003 should be rolled back");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_removes_last_n_applied_migrations_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("migrate failed");
+
+    // When
+    rollback(&session, &ks, 30, METADATA_KEYSPACE, 2, fixture_migrations_many::migrate_down)
+        .await
+        .expect("rollback 2 failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 1, "1 migration should remain after rolling back 2");
+    assert!(done.contains("v001_alpha"), "v001 should remain");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_with_count_exceeding_applied_rolls_back_all_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("migrate failed");
+
+    // When
+    rollback(&session, &ks, 30, METADATA_KEYSPACE, 100, fixture_migrations_many::migrate_down)
+        .await
+        .expect("rollback all failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(done.is_empty(), "all migrations should be rolled back when count > applied");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_then_reapply_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("first migrate failed");
+    rollback(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_down)
+        .await
+        .expect("rollback failed");
+
+    // When
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("re-apply failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 3, "all 3 should be applied after re-apply");
 }
 
 #[rstest]

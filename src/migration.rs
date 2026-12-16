@@ -177,6 +177,134 @@ pub fn compute_checksum(source: &str) -> String {
     out
 }
 
+/// Runs the `down` function for `tag` and removes its record from the metadata table.
+///
+/// Does not acquire the distributed lock — call this only from within a [`rollback`] context
+/// or from the generated `migrate_down` function (which is called by [`rollback`]).
+///
+/// # Errors
+///
+/// Returns `Err` if `down` fails or if the metadata DELETE query fails.
+pub async fn rollback_migration<'a, T>(
+    session: &'a Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+    tag: &str,
+    down: fn(&'a Session) -> T,
+) -> Result<(), MigrationError>
+where
+    T: Future<Output = Result<(), MigrationError>> + 'a,
+{
+    log::info!("Rolling back migration {}", tag);
+    down(session).await.map_err(|e| {
+        log::error!("Rollback of migration {} failed: {}", tag, e);
+        e
+    })?;
+    metadata::common::delete_migration_record(session, keyspace, metadata_keyspace, tag).await
+}
+
+/// Runs at most `count` pending migrations inside a distributed schema lock.
+///
+/// Behaves identically to [`migrate`] but delegates to `migrate_up_fn(session, keyspace,
+/// metadata_keyspace, count)` instead of a function with no count parameter. The generated
+/// `migrate_up` function (from [`define_migrations!`][crate::define_migrations]) implements
+/// this signature and limits execution to the first `count` pending migrations.
+///
+/// Pass [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] as `metadata_keyspace` to use the
+/// default (`scylla_rs_migrate`).
+///
+/// # Errors
+///
+/// Returns `Err` if setup, locking, schema consistency check, `migrate_up_fn`, or the
+/// metadata update fails.
+pub async fn migrate_partial<'s, F, Fut>(
+    session: &'s Session,
+    keyspace: &'s str,
+    schema_lock_timeout: i64,
+    metadata_keyspace: &'s str,
+    count: usize,
+    migrate_up_fn: F,
+) -> Result<(), MigrationError>
+where
+    F: FnOnce(&'s Session, &'s str, &'s str, usize) -> Fut,
+    Fut: Future<Output = Result<(), MigrationError>> + 's,
+{
+    validate_metadata_keyspace(metadata_keyspace)?;
+
+    metadata::setup::execute(session, keyspace, metadata_keyspace).await?;
+
+    let recorded = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
+    if recorded.is_empty() && metadata::schema_utils::keyspace_has_tables(session, keyspace).await? {
+        return Err(MigrationError::PotentiallyUnmanagedKeyspace {
+            keyspace: keyspace.to_owned(),
+            metadata_keyspace: metadata_keyspace.to_owned(),
+        });
+    }
+
+    let Some(lock) =
+        metadata::common::lock_schema_updates(session, keyspace, metadata_keyspace, schema_lock_timeout).await?
+    else {
+        return Err(MigrationError::LockNotAcquired);
+    };
+
+    metadata::common::check_schema_consistency(session, keyspace, metadata_keyspace).await?;
+
+    if let Err(e) = migrate_up_fn(session, keyspace, metadata_keyspace, count).await {
+        metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
+        return Err(e);
+    };
+
+    metadata::common::update_migration_metadata(session, keyspace, metadata_keyspace).await?;
+    metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
+    Ok(())
+}
+
+/// Rolls back the last `count` applied migrations inside a distributed schema lock.
+///
+/// Acquires the CAS lock, runs `migrate_down_fn(session, keyspace, metadata_keyspace, count)`,
+/// updates the stored schema version, and releases the lock. The generated `migrate_down`
+/// function (from [`define_migrations!`][crate::define_migrations]) implements this signature
+/// and rolls back migrations in reverse order.
+///
+/// Pass [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] as `metadata_keyspace` to use the
+/// default (`scylla_rs_migrate`).
+///
+/// # Errors
+///
+/// Returns `Err` if locking, schema consistency check, `migrate_down_fn`, or the metadata
+/// update fails.
+pub async fn rollback<'s, F, Fut>(
+    session: &'s Session,
+    keyspace: &'s str,
+    schema_lock_timeout: i64,
+    metadata_keyspace: &'s str,
+    count: usize,
+    migrate_down_fn: F,
+) -> Result<(), MigrationError>
+where
+    F: FnOnce(&'s Session, &'s str, &'s str, usize) -> Fut,
+    Fut: Future<Output = Result<(), MigrationError>> + 's,
+{
+    validate_metadata_keyspace(metadata_keyspace)?;
+
+    let Some(lock) =
+        metadata::common::lock_schema_updates(session, keyspace, metadata_keyspace, schema_lock_timeout).await?
+    else {
+        return Err(MigrationError::LockNotAcquired);
+    };
+
+    metadata::common::check_schema_consistency(session, keyspace, metadata_keyspace).await?;
+
+    if let Err(e) = migrate_down_fn(session, keyspace, metadata_keyspace, count).await {
+        metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
+        return Err(e);
+    };
+
+    metadata::common::update_migration_metadata(session, keyspace, metadata_keyspace).await?;
+    metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
+    Ok(())
+}
+
 /// Updates the stored checksum for `tag` to match the current `source`.
 ///
 /// Use this after intentionally modifying an already-applied migration file. The new checksum

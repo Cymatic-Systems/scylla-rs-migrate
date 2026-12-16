@@ -51,3 +51,45 @@ where
     )
     .await
 }
+
+/// Applies at most `count` pending migrations inside a distributed schema lock.
+///
+/// Pass the generated `migrate_up` function as `migrate_up_fn`. It is produced alongside
+/// `migrate_all` by [`define_migrations!`][scylla_rs_migrate::define_migrations].
+pub async fn run_partial<F, Fut>(config: Config, count: usize, migrate_up_fn: F) -> Result<(), MigrationError>
+where
+    F: FnOnce(&Session, &str, &str, usize) -> Fut,
+    Fut: Future<Output = Result<(), MigrationError>>,
+{
+    let session = connect(&config).await?;
+    migration::migrate_partial(
+        &session,
+        &config.keyspace,
+        config.lock_timeout_secs,
+        &config.metadata_keyspace,
+        count,
+        migrate_up_fn,
+    )
+    .await
+}
+
+/// Rolls back the last `count` applied migrations inside a distributed schema lock.
+///
+/// Pass the generated `migrate_down` function as `migrate_down_fn`. It is produced alongside
+/// `migrate_all` by [`define_migrations!`][scylla_rs_migrate::define_migrations].
+pub async fn rollback<F, Fut>(config: Config, count: usize, migrate_down_fn: F) -> Result<(), MigrationError>
+where
+    F: FnOnce(&Session, &str, &str, usize) -> Fut,
+    Fut: Future<Output = Result<(), MigrationError>>,
+{
+    let session = connect(&config).await?;
+    migration::rollback(
+        &session,
+        &config.keyspace,
+        config.lock_timeout_secs,
+        &config.metadata_keyspace,
+        count,
+        migrate_down_fn,
+    )
+    .await
+}

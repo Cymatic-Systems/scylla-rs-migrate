@@ -41,6 +41,40 @@ enum Command {
         /// Name of the cargo binary to run (default: `migrate`)
         #[arg(long, default_value = "migrate")]
         bin: String,
+
+        /// Apply at most N pending migrations instead of all. Sets SCYLLA_MIGRATE_LIMIT in
+        /// the environment of the migration binary; the binary must call `cli::run_partial`
+        /// when this variable is present.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Roll back the last N applied migrations (requires a migration binary in the current project)
+    Rollback {
+        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
+        uri: String,
+
+        #[arg(long, env = "SCYLLA_KEYSPACE")]
+        keyspace: String,
+
+        #[arg(long, env = "SCYLLA_USER")]
+        user: Option<String>,
+
+        #[arg(long, env = "SCYLLA_PASSWORD")]
+        password: Option<String>,
+
+        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
+        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
+        metadata_keyspace: String,
+
+        /// Number of migrations to roll back (default: 1). Sets SCYLLA_ROLLBACK_COUNT in
+        /// the environment of the migration binary; the binary must call `cli::rollback`
+        /// when this variable is present.
+        #[arg(long, default_value = "1")]
+        count: usize,
+
+        /// Name of the cargo binary to run (default: `migrate`)
+        #[arg(long, default_value = "migrate")]
+        bin: String,
     },
     /// Mark existing migrations as applied without running their `up` functions
     Baseline {
@@ -137,8 +171,11 @@ async fn main() {
 
     match cli.command {
         Command::Add { name, path } => cmd_add(&name, &path),
-        Command::Run { uri, keyspace, user, password, metadata_keyspace, bin } => {
-            cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &bin);
+        Command::Run { uri, keyspace, user, password, metadata_keyspace, bin, limit } => {
+            cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &bin, limit);
+        }
+        Command::Rollback { uri, keyspace, user, password, metadata_keyspace, count, bin } => {
+            cmd_rollback(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, count, &bin);
         }
         Command::RevalidateAll { uri, keyspace, user, password, metadata_keyspace, path } => {
             cmd_revalidate_all(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
@@ -524,7 +561,7 @@ async fn cmd_status(
     }
 }
 
-fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>, metadata_keyspace: &str, bin: &str) {
+fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>, metadata_keyspace: &str, bin: &str, limit: Option<usize>) {
     let mut cmd = process::Command::new("cargo");
     cmd.args(["run", "--bin", bin, "--"]);
 
@@ -538,11 +575,43 @@ fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>
     if let Some(p) = password {
         cmd.env("SCYLLA_PASSWORD", p);
     }
+    if let Some(n) = limit {
+        cmd.env("SCYLLA_MIGRATE_LIMIT", n.to_string());
+    }
 
     let status = cmd.status().unwrap_or_else(|e| {
         eprintln!("Failed to run `cargo run --bin {bin}`: {e}");
         eprintln!(
             "Make sure your project has a binary named `{bin}` that calls scylla_rs_migrate::cli::run()"
+        );
+        process::exit(1);
+    });
+
+    if !status.success() {
+        process::exit(status.code().unwrap_or(1));
+    }
+}
+
+fn cmd_rollback(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>, metadata_keyspace: &str, count: usize, bin: &str) {
+    let mut cmd = process::Command::new("cargo");
+    cmd.args(["run", "--bin", bin, "--"]);
+
+    cmd.env("SCYLLA_URI", uri);
+    cmd.env("SCYLLA_KEYSPACE", keyspace);
+    cmd.env("SCYLLA_METADATA_KEYSPACE", metadata_keyspace);
+    cmd.env("SCYLLA_ROLLBACK_COUNT", count.to_string());
+
+    if let Some(u) = user {
+        cmd.env("SCYLLA_USER", u);
+    }
+    if let Some(p) = password {
+        cmd.env("SCYLLA_PASSWORD", p);
+    }
+
+    let status = cmd.status().unwrap_or_else(|e| {
+        eprintln!("Failed to run `cargo run --bin {bin}`: {e}");
+        eprintln!(
+            "Make sure your project has a binary named `{bin}` that calls scylla_rs_migrate::cli::rollback()"
         );
         process::exit(1);
     });

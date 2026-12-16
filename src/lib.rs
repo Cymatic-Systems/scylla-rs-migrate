@@ -57,7 +57,12 @@ pub mod cli;
 
 pub use eachmodule::define_migrations;
 pub use eachmodule::template;
+pub use metadata::common::get_executed_migrations;
 pub use metadata::migration_errors::MigrationError;
 pub use metadata::METADATA_KEYSPACE;
-pub use migration::{baseline_migration, check_missing_migrations, compute_checksum, execute_statements, get_pending_migrations, migrate, revalidate_migration, run_migration};
+pub use migration::{
+    baseline_migration, check_missing_migrations, compute_checksum, execute_statements,
+    get_pending_migrations, migrate, migrate_partial, revalidate_migration, rollback,
+    rollback_migration, run_migration,
+};
 pub use scylla_session_wrapper::Session;

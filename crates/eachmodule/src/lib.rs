@@ -74,6 +74,10 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
         code.push_str(&format!("mod {module_name};\n"));
     }
 
+    let tags: Vec<String> = entries.iter().map(|(_, m)| format!("\"{m}\"")).collect();
+    let tags_expr = tags.join(", ");
+
+    // migrate_all
     code.push_str(
         "pub async fn migrate_all(\
             session: &::scylla_rs_migrate::Session, \
@@ -81,22 +85,17 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
             metadata_keyspace: &str, \
         ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {\n",
     );
-
-    let tags: Vec<String> = entries.iter().map(|(_, m)| format!("\"{m}\"")).collect();
     code.push_str(&format!(
-        "::scylla_rs_migrate::check_missing_migrations(session, keyspace, metadata_keyspace, &[{}]).await?;\n",
-        tags.join(", ")
+        "::scylla_rs_migrate::check_missing_migrations(session, keyspace, metadata_keyspace, &[{tags_expr}]).await?;\n",
     ));
-
     for (stem, module_name) in entries {
         code.push_str(&format!(
             "::scylla_rs_migrate::run_migration(session, keyspace, metadata_keyspace, \"{module_name}\", {module_name}::up, {module_name}::down, include_str!(\"{stem}.rs\")).await?;\n"
         ));
     }
-
     code.push_str("::core::result::Result::Ok(())\n}\n");
 
-    let tags_expr = tags.join(", ");
+    // pending_migrations
     code.push_str(&format!(
         "pub async fn pending_migrations(\
             session: &::scylla_rs_migrate::Session, \
@@ -106,6 +105,12 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
             ::scylla_rs_migrate::get_pending_migrations(session, keyspace, metadata_keyspace, &[{tags_expr}]).await\
         }}\n"
     ));
+
+    // migrate_up
+    code.push_str(&generate_migrate_up(entries, false));
+
+    // migrate_down
+    code.push_str(&generate_migrate_down(entries, false));
 
     code.parse().unwrap_or_else(|e| {
         syn::Error::new(Span::call_site(), format!("generated invalid code: {e}"))
@@ -115,12 +120,19 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
 }
 
 fn generate_code_explicit(module_names: &[String]) -> TokenStream {
+    // Convert module names to (stem, module_name) pairs — for explicit mode they are equal.
+    let entries: Vec<(String, String)> = module_names.iter().map(|n| (n.clone(), n.clone())).collect();
+
     let mut code = String::new();
 
     for name in module_names {
         code.push_str(&format!("mod {name};\n"));
     }
 
+    let tags: Vec<String> = module_names.iter().map(|n| format!("\"{n}\"")).collect();
+    let tags_expr = tags.join(", ");
+
+    // migrate_all
     code.push_str(
         "pub async fn migrate_all(\
             session: &::scylla_rs_migrate::Session, \
@@ -128,22 +140,17 @@ fn generate_code_explicit(module_names: &[String]) -> TokenStream {
             metadata_keyspace: &str, \
         ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {\n",
     );
-
-    let tags: Vec<String> = module_names.iter().map(|n| format!("\"{n}\"")).collect();
     code.push_str(&format!(
-        "::scylla_rs_migrate::check_missing_migrations(session, keyspace, metadata_keyspace, &[{}]).await?;\n",
-        tags.join(", ")
+        "::scylla_rs_migrate::check_missing_migrations(session, keyspace, metadata_keyspace, &[{tags_expr}]).await?;\n",
     ));
-
     for name in module_names {
         code.push_str(&format!(
             "::scylla_rs_migrate::run_migration(session, keyspace, metadata_keyspace, \"{name}\", {name}::up, {name}::down, include_str!(\"{name}.rs\")).await?;\n"
         ));
     }
-
     code.push_str("::core::result::Result::Ok(())\n}\n");
 
-    let tags_expr = tags.join(", ");
+    // pending_migrations
     code.push_str(&format!(
         "pub async fn pending_migrations(\
             session: &::scylla_rs_migrate::Session, \
@@ -154,11 +161,99 @@ fn generate_code_explicit(module_names: &[String]) -> TokenStream {
         }}\n"
     ));
 
+    // migrate_up
+    code.push_str(&generate_migrate_up(&entries, true));
+
+    // migrate_down
+    code.push_str(&generate_migrate_down(&entries, true));
+
     code.parse().unwrap_or_else(|e| {
         syn::Error::new(Span::call_site(), format!("generated invalid code: {e}"))
             .to_compile_error()
             .into()
     })
+}
+
+/// Generates the `migrate_up(session, keyspace, metadata_keyspace, count)` function.
+///
+/// `is_explicit` controls whether `include_str!` paths use `"{stem}.rs"` (always the case
+/// for explicit mode where stem == module_name) or the discovery-mode `"{stem}.rs"` path.
+fn generate_migrate_up(entries: &[(String, String)], _is_explicit: bool) -> String {
+    let mut code = String::new();
+    let count_param = if entries.is_empty() { "_count" } else { "count" };
+    code.push_str(&format!(
+        "pub async fn migrate_up(\
+            session: &::scylla_rs_migrate::Session, \
+            keyspace: &str, \
+            metadata_keyspace: &str, \
+            {count_param}: usize, \
+        ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {{\n"
+    ));
+
+    if entries.is_empty() {
+        code.push_str("::core::result::Result::Ok(())\n}\n");
+        return code;
+    }
+
+    let tags: Vec<String> = entries.iter().map(|(_, m)| format!("\"{m}\"")).collect();
+    let tags_expr = tags.join(", ");
+
+    code.push_str(&format!(
+        "let all_tags: &[&str] = &[{tags_expr}];\n\
+         ::scylla_rs_migrate::check_missing_migrations(session, keyspace, metadata_keyspace, all_tags).await?;\n\
+         let pending: ::std::collections::HashSet<&'static str> = \
+         ::scylla_rs_migrate::get_pending_migrations(session, keyspace, metadata_keyspace, all_tags)\
+         .await?.into_iter().take(count).collect();\n"
+    ));
+
+    for (stem, module_name) in entries {
+        code.push_str(&format!(
+            "if pending.contains(\"{module_name}\") {{ \
+            ::scylla_rs_migrate::run_migration(session, keyspace, metadata_keyspace, \"{module_name}\", \
+            {module_name}::up, {module_name}::down, include_str!(\"{stem}.rs\")).await?; }}\n"
+        ));
+    }
+
+    code.push_str("::core::result::Result::Ok(())\n}\n");
+    code
+}
+
+/// Generates the `migrate_down(session, keyspace, metadata_keyspace, count)` function.
+///
+/// Migrations are rolled back in reverse declaration order.
+fn generate_migrate_down(entries: &[(String, String)], _is_explicit: bool) -> String {
+    let mut code = String::new();
+    let count_param = if entries.is_empty() { "_count" } else { "count" };
+    code.push_str(&format!(
+        "pub async fn migrate_down(\
+            session: &::scylla_rs_migrate::Session, \
+            keyspace: &str, \
+            metadata_keyspace: &str, \
+            {count_param}: usize, \
+        ) -> ::core::result::Result<(), ::scylla_rs_migrate::MigrationError> {{\n"
+    ));
+
+    if entries.is_empty() {
+        code.push_str("::core::result::Result::Ok(())\n}\n");
+        return code;
+    }
+
+    code.push_str(
+        "let applied = ::scylla_rs_migrate::get_executed_migrations(session, keyspace, metadata_keyspace).await?;\n\
+         let mut remaining = count;\n"
+    );
+
+    for (_, module_name) in entries.iter().rev() {
+        code.push_str(&format!(
+            "if remaining > 0 && applied.contains(\"{module_name}\") {{ \
+            ::scylla_rs_migrate::rollback_migration(session, keyspace, metadata_keyspace, \"{module_name}\", \
+            {module_name}::down).await?; \
+            remaining -= 1; }}\n"
+        ));
+    }
+
+    code.push_str("let _ = remaining;\n::core::result::Result::Ok(())\n}\n");
+    code
 }
 
 #[proc_macro]
