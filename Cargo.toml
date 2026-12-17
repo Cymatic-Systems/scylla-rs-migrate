@@ -75,6 +75,7 @@ description = "Schema migration library for ScyllaDB and Apache Cassandra using 
 license = "MIT OR Apache-2.0"
 keywords = ["scylladb", "cassandra", "migration", "cql", "database"]
 categories = ["database"]
+repository = "https://github.com/Cymatic-Systems/scylla-rs-migrate"
 
 [lints]
 workspace = true
@@ -95,7 +96,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 log = "0.4"
-scylla-rs-migrate-macros = { path = "crates/scylla-rs-migrate-macros" }
+scylla-rs-migrate-macros = { path = "crates/scylla-rs-migrate-macros", version = "0.1.0" }
 clap = { version = "4", features = ["derive", "env"], optional = true }
 chrono = { version = "0.4", optional = true }
 tokio = { version = ">=1.41", features = ["full"], optional = true }
