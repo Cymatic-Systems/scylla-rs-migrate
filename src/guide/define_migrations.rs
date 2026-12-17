@@ -1,11 +1,15 @@
 //! # The `define_migrations!` macro
 //!
 //! [`define_migrations!`][crate::define_migrations] is a proc macro placed in
-//! `migrations/mod.rs`. It generates two things:
+//! `migrations/mod.rs`. It generates a `mod <name>;` declaration for every migration
+//! and four public async functions:
 //!
-//! - A `mod <name>;` declaration for every migration.
-//! - A `pub async fn migrate_all(session, keyspace)` that calls
-//!   [`run_migration`][crate::run_migration] for each in the listed order.
+//! | Generated function | What it does |
+//! |---|---|
+//! | `migrate_all(session, ks, metadata_ks)` | Run all pending migrations in order |
+//! | `migrate_up(session, ks, metadata_ks, n)` | Run at most N pending migrations |
+//! | `migrate_down(session, ks, metadata_ks, n)` | Roll back the last N applied migrations in reverse order |
+//! | `pending_migrations(session, ks, metadata_ks)` | Return pending tags without running anything |
 //!
 //! The macro supports two modes.
 //!
@@ -56,16 +60,21 @@
 //! pub async fn migrate_all(
 //!     session: &scylla_rs_migrate::Session,
 //!     keyspace: &str,
+//!     metadata_keyspace: &str,
 //! ) -> Result<(), scylla_rs_migrate::MigrationError> {
+//!     scylla_rs_migrate::check_missing_migrations(
+//!         session, keyspace, metadata_keyspace,
+//!         &["v202411201530_create_users", "v202411201531_add_email"],
+//!     ).await?;
 //!     scylla_rs_migrate::run_migration(
-//!         session, keyspace,
+//!         session, keyspace, metadata_keyspace,
 //!         "v202411201530_create_users",
 //!         v202411201530_create_users::up,
 //!         v202411201530_create_users::down,
 //!         include_str!("v202411201530_create_users.rs"),
 //!     ).await?;
 //!     scylla_rs_migrate::run_migration(
-//!         session, keyspace,
+//!         session, keyspace, metadata_keyspace,
 //!         "v202411201531_add_email",
 //!         v202411201531_add_email::up,
 //!         v202411201531_add_email::down,

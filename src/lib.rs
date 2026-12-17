@@ -44,7 +44,7 @@
 //! | [`guide::safety`] | Distributed lock, schema hash, automatic rollback, consistency |
 //! | [`guide::migration_integrity`] | Checksums: what is detected, `ChecksumMismatch`, `revalidate` |
 //! | [`guide::incremental_builds`] | Discovery mode and the incremental compilation caveat |
-//! | [`guide::cli`] | CLI reference: `add`, `run`, `revalidate` |
+//! | [`guide::cli`] | CLI reference: `add`, `run`, `rollback`, `baseline`, `status`, `revalidate`, `revalidate-all` |
 //! | [`guide::errors`] | Every [`MigrationError`] variant: cause and response |
 
 pub mod guide;

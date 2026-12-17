@@ -202,10 +202,9 @@
 //! - If you changed `metadata_keyspace` by mistake, revert it to the original value.
 //! - If you intentionally moved to a new metadata keyspace, copy the existing migration
 //!   records from the old metadata keyspace into the new one before running `migrate`.
-//! - If you are adopting an existing unmanaged schema, manually insert a row into
-//!   `{metadata_keyspace}.migrations` for each existing migration with `status = 'APPLIED'`
-//!   and the correct checksum before calling `migrate`. Use
-//!   [`compute_checksum`][crate::compute_checksum] to obtain the checksum for each file.
+//! - If you are adopting an existing unmanaged schema, use `scylla-rs-migrate baseline`
+//!   to record all existing migrations as applied without re-running them. See
+//!   [`guide::existing_databases`][super::existing_databases] for the full workflow.
 //!
 //! ## `InvalidMetadataKeyspace(name)`
 //!

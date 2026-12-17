@@ -9,7 +9,7 @@
 //! | [`safety`] | Distributed lock, schema hash, automatic rollback, consistency |
 //! | [`migration_integrity`] | Checksums: what is detected, `ChecksumMismatch`, `revalidate` |
 //! | [`incremental_builds`] | Discovery mode and the incremental compilation caveat |
-//! | [`cli`] | CLI reference: `add`, `run`, `revalidate`, `pending_migrations` |
+//! | [`cli`] | CLI reference: `add`, `run`, `rollback`, `baseline`, `status`, `revalidate`, `revalidate-all` |
 //! | [`errors`] | Every `MigrationError` variant: cause and response |
 
 pub mod best_practices;

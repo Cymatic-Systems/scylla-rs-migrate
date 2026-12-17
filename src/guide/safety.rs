@@ -38,7 +38,7 @@
 //!
 //! ```rust,ignore
 //! loop {
-//!     match migrate(&session, keyspace, 300, migrations::migrate_all).await {
+//!     match migrate(&session, keyspace, 300, scylla_rs_migrate::METADATA_KEYSPACE, migrations::migrate_all).await {
 //!         Ok(()) => break,
 //!         Err(MigrationError::LockNotAcquired) => {
 //!             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -88,9 +88,9 @@
 //!
 //! ## Automatic rollback
 //!
-//! If a migration's `up` function returns an error, `migrate_all` immediately calls `down`
-//! on the same migration before propagating the error. The migration is not recorded in
-//! the metadata table, so the next run will attempt it again.
+//! If a migration's `up` function returns an error, [`run_migration`][crate::run_migration]
+//! immediately calls `down` on the same migration before propagating the error. The
+//! migration is not recorded in the metadata table, so the next run will attempt it again.
 //!
 //! **If `down` also fails:** the migration is recorded in the metadata table with
 //! `status = 'FAILED'` and the error from `down` is returned. The original error from
