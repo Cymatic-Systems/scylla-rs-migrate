@@ -90,7 +90,7 @@ cli = ["dep:clap", "dep:chrono", "dep:tokio", "dep:syn", "scylla/chrono-04"]
 
 [dependencies]
 scylla = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -100,13 +100,13 @@ scylla-rs-migrate-macros = { path = "crates/scylla-rs-migrate-macros", version =
 clap = { version = "4", features = ["derive", "env"], optional = true }
 chrono = { version = "0.4", optional = true }
 tokio = { version = ">=1.41", features = ["full"], optional = true }
-syn = { version = "2", features = ["full"], optional = true }
+syn = { version = "3", features = ["full"], optional = true }
 proc-macro2 = { version = "1" }
 hostname = "0.4"
 
 [dev-dependencies]
 tokio = { version = ">=1.41", features = ["full"] }
 uuid = { version = "1", features = ["v4"] }
-rstest = "0.23"
-testcontainers = "0.27"
-testcontainers-modules = { version = "0.15", features = ["scylladb"] }
+rstest = "0.29"
+testcontainers = "0.29"
+testcontainers-modules = { version = "0.16", features = ["scylladb"] }
