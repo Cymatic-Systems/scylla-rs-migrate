@@ -55,8 +55,8 @@ pub mod scylla_session_wrapper;
 #[cfg(feature = "cli")]
 pub mod cli;
 
-pub use eachmodule::define_migrations;
-pub use eachmodule::template;
+pub use scylla_rs_migrate_macros::define_migrations;
+pub use scylla_rs_migrate_macros::template;
 pub use metadata::common::get_executed_migrations;
 pub use metadata::migration_errors::MigrationError;
 pub use metadata::METADATA_KEYSPACE;

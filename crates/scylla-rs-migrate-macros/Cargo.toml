@@ -1,8 +1,8 @@
 [package]
-name = "eachmodule"
+name = "scylla-rs-migrate-macros"
 version = "0.1.0"
 edition = "2021"
-description = "Proc-macro to generate code for every .rs file in a directory at compile time"
+description = "Proc-macro internals for scylla-rs-migrate"
 license = "MIT OR Apache-2.0"
 
 [lib]

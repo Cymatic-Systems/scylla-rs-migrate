@@ -591,14 +591,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "eachmodule"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1947,12 +1939,12 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
- "eachmodule",
  "hostname",
  "log",
  "proc-macro2",
  "rstest",
  "scylla",
+ "scylla-rs-migrate-macros",
  "serde",
  "serde_json",
  "sha2",
@@ -1962,6 +1954,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "scylla-rs-migrate-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
 ]
 
 [[package]]

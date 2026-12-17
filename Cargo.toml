@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/eachmodule"]
+members = [".", "crates/scylla-rs-migrate-macros"]
 resolver = "2"
 
 [workspace.lints.rust]
@@ -95,7 +95,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 log = "0.4"
-eachmodule = { path = "crates/eachmodule" }
+scylla-rs-migrate-macros = { path = "crates/scylla-rs-migrate-macros" }
 clap = { version = "4", features = ["derive", "env"], optional = true }
 chrono = { version = "0.4", optional = true }
 tokio = { version = ">=1.41", features = ["full"], optional = true }
