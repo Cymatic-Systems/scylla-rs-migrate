@@ -30,13 +30,37 @@
 //! **Response:** Wait and retry, or assume the other instance will complete the run and
 //! proceed without migrating. See [`guide::safety`][super::safety] for a retry example.
 //!
+//! ## `LockExpired`
+//!
+//! The migration lock was no longer held when the run tried to record the new schema
+//! version.
+//!
+//! **Cause:** The run took longer than the lock TTL (`schema_lock_timeout`), so the lock
+//! expired and another instance may have acquired it and run migrations concurrently.
+//!
+//! **Response:** Check the migration status and schema before retrying, and raise the lock
+//! TTL above the duration of your longest migration run.
+//!
+//! ## `InvalidLockTimeout(secs)`
+//!
+//! The lock TTL passed to [`migrate`][crate::migrate] (or `lock_timeout_secs` in the CLI
+//! config) is out of range. It must be positive, because a CQL TTL of 0 means "never
+//! expires", which would leave the lock held forever if the holder crashed. It also cannot
+//! exceed the largest TTL CQL accepts.
+//!
+//! ## `InvalidEnvironmentVariable { name, value }`
+//!
+//! [`cli::dispatch`][crate::cli::dispatch] found an unusable value in `SCYLLA_MIGRATE_LIMIT`
+//! or `SCYLLA_ROLLBACK_COUNT`: either not a non-negative integer, or both variables set at
+//! once.
+//!
 //! ## `SchemaMismatch`
 //!
 //! The live keyspace schema differs from the hash stored after the last migration run.
 //!
 //! **Cause:** Schema was changed outside the migration system (manual DDL, another tool)
-//! since the last run. Can also occur if a previous run was interrupted after DDL executed
-//! but before the hash was updated.
+//! since the last run. Can also occur if a previous run was killed after DDL executed but
+//! before the hash was updated.
 //!
 //! **Response:** Identify the out-of-band change. If it is intentional and correct, reseed
 //! the stored hash by running migrations against a database in the intended state, or

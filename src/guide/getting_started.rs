@@ -126,8 +126,8 @@
 //! 5. Update the stored schema hash.
 //! 6. Release the lock.
 //!
-//! The third argument (`300`) is the lock TTL in seconds. Set it to a value comfortably
-//! larger than your longest migration.
+//! The third argument (`300`) is the lock TTL in seconds. It must be positive; set it to a
+//! value comfortably larger than your longest migration.
 //!
 //! ## 5. Pre-deploy check (optional)
 //!
@@ -163,43 +163,30 @@
 //!
 //! ```rust,ignore
 //! // src/bin/migrate.rs
+//! use clap::Parser;
 //! use scylla_rs_migrate::cli::{self, Config};
 //!
 //! mod migrations {
-//!     scylla_rs_migrate::define_migrations![
-//!         v202411201530_create_users,
-//!         v202411201531_add_email,
-//!     ];
+//!     scylla_rs_migrate::define_migrations!("src/migrations");
+//! }
+//!
+//! #[derive(Parser)]
+//! struct Args {
+//!     #[command(flatten)]
+//!     config: Config,
 //! }
 //!
 //! #[tokio::main]
 //! async fn main() {
-//!     let config = Config {
-//!         uri: std::env::var("SCYLLA_URI").unwrap_or_else(|_| "localhost:9042".into()),
-//!         keyspace: std::env::var("SCYLLA_KEYSPACE").expect("SCYLLA_KEYSPACE required"),
-//!         user: std::env::var("SCYLLA_USER").ok(),
-//!         password: std::env::var("SCYLLA_PASSWORD").ok(),
-//!         lock_timeout_secs: 300,
-//!         metadata_keyspace: scylla_rs_migrate::METADATA_KEYSPACE.to_owned(),
-//!     };
-//!
-//!     if let Ok(raw) = std::env::var("SCYLLA_ROLLBACK_COUNT") {
-//!         let count: usize = raw.parse().expect("SCYLLA_ROLLBACK_COUNT must be a number");
-//!         cli::rollback(config, count, migrations::migrate_down)
-//!             .await
-//!             .expect("rollback failed");
-//!     } else if let Ok(raw) = std::env::var("SCYLLA_MIGRATE_LIMIT") {
-//!         let limit: usize = raw.parse().expect("SCYLLA_MIGRATE_LIMIT must be a number");
-//!         cli::run_partial(config, limit, migrations::migrate_up)
-//!             .await
-//!             .expect("partial migrate failed");
-//!     } else {
-//!         cli::run(config, migrations::migrate_all)
-//!             .await
-//!             .expect("migration failed");
-//!     }
+//!     let config = Args::parse().config;
+//!     cli::dispatch(config, migrations::migrate_all, migrations::migrate_up, migrations::migrate_down)
+//!         .await
+//!         .expect("migration failed");
 //! }
 //! ```
+//!
+//! [`cli::dispatch`][crate::cli::dispatch] applies all pending migrations, the next N, or
+//! rolls back the last N, depending on what the CLI tool asked for.
 //!
 //! Run it via the CLI tool:
 //!
@@ -218,4 +205,4 @@
 //! SCYLLA_KEYSPACE=my_app SCYLLA_ROLLBACK_COUNT=1 cargo run --bin migrate
 //! ```
 //!
-//! The env vars are forwarded automatically by the CLI tool when set.
+//! The CLI tool sets these variables for you; `cli::dispatch` reads them.

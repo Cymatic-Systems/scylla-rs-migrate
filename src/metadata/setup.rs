@@ -1,7 +1,6 @@
 use crate::metadata;
 use crate::metadata::migration_errors::MigrationError;
 use crate::scylla_session_wrapper::Session;
-use scylla::statement::Consistency::Quorum;
 use scylla::statement::Statement;
 
 /// Current version of the library's own metadata schema.
@@ -95,7 +94,7 @@ async fn read_metadata_schema_version(
              WHERE singleton = true"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(crate::metadata::METADATA_CONSISTENCY);
 
     let result = session.execute(&prepared, ()).await?;
     let row = result
@@ -116,7 +115,7 @@ async fn write_metadata_schema_version(
              SET scylla_rs_migrate_metadata_version = ? WHERE singleton = true"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(crate::metadata::METADATA_CONSISTENCY);
 
     session.execute(&prepared, (version,)).await?;
     Ok(())
@@ -189,7 +188,7 @@ async fn create_library_version_table(
          (singleton, scylla_rs_migrate_metadata_version)
          VALUES (true, 0) IF NOT EXISTS"
     ));
-    seed.set_consistency(Quorum);
+    seed.set_consistency(crate::metadata::METADATA_CONSISTENCY);
     session.query_unpaged(seed, ()).await?;
 
     Ok(())
@@ -206,7 +205,7 @@ async fn seed_keyspace_metadata(
              VALUES (?, ?) IF NOT EXISTS;"
         ))
         .await?;
-    seed.set_consistency(Quorum);
+    seed.set_consistency(crate::metadata::METADATA_CONSISTENCY);
 
     let schema_version = metadata::common::compute_current_schema_uuid(session, keyspace).await?;
     session.execute(&seed, (keyspace, schema_version)).await?;

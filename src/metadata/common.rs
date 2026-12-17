@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
 use crate::metadata::migration_errors::MigrationError;
-use crate::metadata::schema_utils;
+use crate::metadata::{schema_utils, METADATA_CONSISTENCY};
 use crate::scylla_session_wrapper::Session;
-use scylla::statement::Consistency::Quorum;
+use scylla::response::query_result::QueryRowsResult;
+use scylla::statement::SerialConsistency;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -56,7 +57,7 @@ pub async fn check_schema_consistency(
             "SELECT schema_version FROM {metadata_keyspace}.migrations_metadata WHERE ks = ?"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(METADATA_CONSISTENCY);
 
     let result = session.execute(&prepared, (keyspace,)).await?;
     let rows_result = result.into_rows_result()?;
@@ -87,13 +88,14 @@ pub async fn add_successful_migration(
 ) -> Result<(), MigrationError> {
     let schema_snapshot = compute_current_schema_uuid(session, keyspace).await?;
 
-    let prepared = session
+    let mut prepared = session
         .prepare(format!(
             "INSERT INTO {metadata_keyspace}.migrations
              (ks, name, checksum, status, applied_at, schema_snapshot)
              VALUES (?, ?, ?, 'APPLIED', toTimestamp(now()), ?)"
         ))
         .await?;
+    prepared.set_consistency(METADATA_CONSISTENCY);
     session.execute(&prepared, (keyspace, tag, checksum, schema_snapshot)).await?;
     Ok(())
 }
@@ -110,11 +112,12 @@ pub async fn update_migration_checksum(
     tag: &str,
     checksum: &str,
 ) -> Result<(), MigrationError> {
-    let prepared = session
+    let mut prepared = session
         .prepare(format!(
             "UPDATE {metadata_keyspace}.migrations SET checksum = ? WHERE ks = ? AND name = ?"
         ))
         .await?;
+    prepared.set_consistency(METADATA_CONSISTENCY);
     session.execute(&prepared, (checksum, keyspace, tag)).await?;
     Ok(())
 }
@@ -148,7 +151,7 @@ pub async fn fetch_migration_state(
             "SELECT checksum, status FROM {metadata_keyspace}.migrations WHERE ks = ? AND name = ?"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(METADATA_CONSISTENCY);
 
     let result = session.execute(&prepared, (keyspace, tag)).await?;
     let maybe_row = result
@@ -180,37 +183,48 @@ pub(crate) async fn record_failed_migration(
     tag: &str,
     checksum: &str,
 ) -> Result<(), MigrationError> {
-    let prepared = session
+    let mut prepared = session
         .prepare(format!(
             "INSERT INTO {metadata_keyspace}.migrations (ks, name, checksum, status, applied_at)
              VALUES (?, ?, ?, 'FAILED', toTimestamp(now()))"
         ))
         .await?;
+    prepared.set_consistency(METADATA_CONSISTENCY);
     session.execute(&prepared, (keyspace, tag, checksum)).await?;
     Ok(())
 }
 
 /// Updates the stored schema version for `keyspace` to reflect the current live schema.
 ///
+/// The write is conditional on `lock_uuid` still holding the migration lock, so only the
+/// lock holder can record a schema version.
+///
 /// # Errors
 ///
-/// Returns `Err` if computing the current schema UUID or the UPDATE query fails.
+/// Returns `Err(LockExpired)` if the lock is no longer held by `lock_uuid`, or `Err` if
+/// computing the current schema UUID or the LWT query fails.
 pub async fn update_migration_metadata(
     session: &Session,
     keyspace: &str,
     metadata_keyspace: &str,
+    lock_uuid: Uuid,
 ) -> Result<(), MigrationError> {
     let current = compute_current_schema_uuid(session, keyspace).await?;
 
     let mut prepared = session
         .prepare(format!(
-            "UPDATE {metadata_keyspace}.migrations_metadata SET schema_version = ? WHERE ks = ?"
+            "UPDATE {metadata_keyspace}.migrations_metadata SET schema_version = ? WHERE ks = ? IF locked_by = ?"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(METADATA_CONSISTENCY);
+    prepared.set_serial_consistency(Some(SerialConsistency::Serial));
 
-    session.execute(&prepared, (current, keyspace)).await?;
-    Ok(())
+    let result = session.execute(&prepared, (current, keyspace, lock_uuid)).await?;
+    if lwt_applied(&result.into_rows_result()?)? {
+        Ok(())
+    } else {
+        Err(MigrationError::LockExpired)
+    }
 }
 
 /// Removes the metadata record for `tag` from `keyspace`.
@@ -224,11 +238,12 @@ pub async fn delete_migration_record(
     metadata_keyspace: &str,
     tag: &str,
 ) -> Result<(), MigrationError> {
-    let prepared = session
+    let mut prepared = session
         .prepare(format!(
             "DELETE FROM {metadata_keyspace}.migrations WHERE ks = ? AND name = ?"
         ))
         .await?;
+    prepared.set_consistency(METADATA_CONSISTENCY);
     session.execute(&prepared, (keyspace, tag)).await?;
     Ok(())
 }
@@ -248,7 +263,7 @@ pub async fn get_executed_migrations(
             "SELECT name FROM {metadata_keyspace}.migrations WHERE ks = ?"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(METADATA_CONSISTENCY);
 
     let result = session.execute(&prepared, (keyspace,)).await?;
     let rows_result = result.into_rows_result()?;
@@ -289,22 +304,12 @@ pub async fn lock_schema_updates(
              WHERE ks = ? IF locked_by = NULL"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(METADATA_CONSISTENCY);
+    prepared.set_serial_consistency(Some(SerialConsistency::Serial));
 
     let result = session.execute(&prepared, (lock_uuid, &lock_holder, keyspace)).await?;
-    let rows = result.into_rows_result()?;
-    // Cassandra returns 1 column ([applied]) when the condition was met, 2 columns
-    // ([applied, locked_by]) when it was not. ScyllaDB always returns 2 columns.
-    let applied = if rows.column_specs().len() >= 2 {
-        rows.maybe_first_row::<(bool, Option<Uuid>)>()?.map(|(a, _)| a)
-    } else {
-        rows.maybe_first_row::<(bool,)>()?.map(|(a,)| a)
-    };
-
-    if let Some(applied) = applied {
-        return Ok(if applied { Some(lock_uuid) } else { None });
-    }
-    Err(MigrationError::InvalidMigrationData)
+    let applied = lwt_applied(&result.into_rows_result()?)?;
+    Ok(applied.then_some(lock_uuid))
 }
 
 /// Releases the distributed CAS migration lock for `keyspace` if `lock_uuid` still matches.
@@ -327,19 +332,23 @@ pub async fn unlock_schema_updates(
              SET locked_by = NULL, locked_by_host = NULL, locked_at = NULL WHERE ks = ? IF locked_by = ?"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(METADATA_CONSISTENCY);
+    prepared.set_serial_consistency(Some(SerialConsistency::Serial));
 
     let result = session.execute(&prepared, (keyspace, lock_uuid)).await?;
-    let rows = result.into_rows_result()?;
-    // Same Cassandra/ScyllaDB column count difference as lock_schema_updates.
+    lwt_applied(&result.into_rows_result()?)
+}
+
+/// Reads the `[applied]` flag from the result of a conditional (LWT) statement.
+///
+/// Cassandra returns only `[applied]` when the condition was met and `[applied]` plus the
+/// conditioned column(s) when it was not; `ScyllaDB` always returns both. Only the first
+/// column is read, so either shape works.
+fn lwt_applied(rows: &QueryRowsResult) -> Result<bool, MigrationError> {
     let applied = if rows.column_specs().len() >= 2 {
         rows.maybe_first_row::<(bool, Option<Uuid>)>()?.map(|(a, _)| a)
     } else {
         rows.maybe_first_row::<(bool,)>()?.map(|(a,)| a)
     };
-
-    if let Some(applied) = applied {
-        return Ok(applied);
-    }
-    Err(MigrationError::InvalidMigrationData)
+    applied.ok_or(MigrationError::InvalidMigrationData)
 }

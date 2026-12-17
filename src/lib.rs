@@ -47,12 +47,15 @@
 //! | [`guide::cli`] | CLI reference: `add`, `run`, `rollback`, `baseline`, `status`, `revalidate`, `revalidate-all` |
 //! | [`guide::errors`] | Every [`MigrationError`] variant: cause and response |
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 pub mod guide;
 pub mod metadata;
 pub mod migration;
 pub mod scylla_session_wrapper;
 
 #[cfg(feature = "cli")]
+#[cfg_attr(docsrs, doc(cfg(feature = "cli")))]
 pub mod cli;
 
 pub use scylla_rs_migrate_macros::define_migrations;

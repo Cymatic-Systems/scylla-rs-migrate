@@ -634,3 +634,133 @@ async fn rollback_releases_lock_on_failure_expect_error(
         .expect("failed to fetch executed migrations");
     assert_eq!(done.len(), 2, "one migration should be rolled back after lock release");
 }
+
+// Lock handling and failure recovery
+
+async fn up_creates_table(session: &Session) -> Result<(), MigrationError> {
+    execute_statements(session, "CREATE TABLE IF NOT EXISTS recovery_a (id uuid PRIMARY KEY)").await
+}
+
+async fn down_drops_table(session: &Session) -> Result<(), MigrationError> {
+    execute_statements(session, "DROP TABLE IF EXISTS recovery_a").await
+}
+
+async fn up_fails(_session: &Session) -> Result<(), MigrationError> {
+    Err(MigrationError::InvalidMigrationData)
+}
+
+async fn down_noop(_session: &Session) -> Result<(), MigrationError> {
+    Ok(())
+}
+
+async fn first_succeeds_second_fails(s: &Session, ks: &str, mks: &str) -> Result<(), MigrationError> {
+    run_migration(s, ks, mks, "r001", up_creates_table, down_drops_table, "fn r001() {}").await?;
+    run_migration(s, ks, mks, "r002", up_fails, down_noop, "fn r002() {}").await
+}
+
+async fn only_first(s: &Session, ks: &str, mks: &str) -> Result<(), MigrationError> {
+    run_migration(s, ks, mks, "r001", up_creates_table, down_drops_table, "fn r001() {}").await
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_after_partially_failed_run_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given: a run where the first migration changed the schema and the second failed
+    let (session, ks) = prepared_session_for(backend).await;
+    let first = migrate(&session, &ks, 30, METADATA_KEYSPACE, first_succeeds_second_fails).await;
+    assert!(matches!(first, Err(MigrationError::InvalidMigrationData)), "got {first:?}");
+
+    // When: the next run no longer contains the failing migration
+    let second = migrate(&session, &ks, 30, METADATA_KEYSPACE, only_first).await;
+
+    // Then: the stored schema version followed the recorded migration
+    second.expect("second run should not report SchemaMismatch");
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_releases_lock_after_schema_mismatch_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, only_first).await.expect("migrate failed");
+    session
+        .query_unpaged(format!("CREATE TABLE {ks}.out_of_band (id uuid PRIMARY KEY)"), &[])
+        .await
+        .expect("manual DDL failed");
+
+    // When
+    let result = migrate(&session, &ks, 30, METADATA_KEYSPACE, only_first).await;
+
+    // Then
+    assert!(matches!(result, Err(MigrationError::SchemaMismatch)), "got {result:?}");
+    let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 30)
+        .await
+        .expect("lock query failed")
+        .expect("lock should have been released after SchemaMismatch");
+    metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, lock)
+        .await
+        .expect("failed to release lock");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_on_fresh_session_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("migrate failed");
+    let fresh = bare_session_for(backend).await;
+
+    // When
+    rollback(&fresh, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_down)
+        .await
+        .expect("rollback on a session without USE <keyspace> failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(!done.contains("v003_gamma"), "v003 should be rolled back");
+}
+
+#[rstest]
+#[case(0)]
+#[case(-5)]
+#[tokio::test]
+async fn migrate_rejects_invalid_lock_timeout_expect_invalid_lock_timeout(
+    #[values(Backend::ScyllaDB)] backend: Backend,
+    #[case] ttl: i64,
+) {
+    // Given
+    let session = bare_session_for(backend).await;
+    let ks = fresh_keyspace();
+
+    // When
+    let result = migrate(&session, &ks, ttl, METADATA_KEYSPACE, only_first).await;
+
+    // Then
+    assert!(matches!(result, Err(MigrationError::InvalidLockTimeout(v)) if v == ttl), "got {result:?}");
+}
+
+#[rstest]
+#[tokio::test]
+async fn update_migration_metadata_without_lock_expect_lock_expired(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+
+    // When
+    let result =
+        metadata::common::update_migration_metadata(&session, &ks, METADATA_KEYSPACE, uuid::Uuid::new_v4()).await;
+
+    // Then
+    assert!(matches!(result, Err(MigrationError::LockExpired)), "got {result:?}");
+}

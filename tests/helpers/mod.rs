@@ -204,3 +204,14 @@ pub fn fresh_keyspace() -> String {
     let id = uuid::Uuid::new_v4().simple().to_string();
     format!("integ_{}", &id[..8])
 }
+
+/// Returns a `host:port` URI for `backend` once the node accepts CQL connections, for
+/// APIs that open their own session (e.g. `cli::run`).
+#[allow(dead_code)] // not every test crate uses it
+pub async fn uri_for(backend: Backend) -> String {
+    drop(bare_session_for(backend).await);
+    let port = tokio::task::spawn_blocking(move || backend.port_sync())
+        .await
+        .expect("container setup panicked");
+    format!("127.0.0.1:{port}")
+}

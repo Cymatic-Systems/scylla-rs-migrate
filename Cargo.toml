@@ -4,6 +4,7 @@ resolver = "2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)"] }
 
 [workspace.lints.clippy]
 # allow
@@ -71,6 +72,7 @@ verbose_bit_mask = "warn"
 name = "scylla-rs-migrate"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.85"
 description = "Schema migration library for ScyllaDB and Apache Cassandra using Rust migration scripts"
 license = "MIT OR Apache-2.0"
 keywords = ["scylladb", "cassandra", "migration", "cql", "database"]
@@ -79,6 +81,10 @@ repository = "https://github.com/Cymatic-Systems/scylla-rs-migrate"
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [[bin]]
 name = "scylla-rs-migrate"

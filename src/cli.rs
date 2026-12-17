@@ -1,8 +1,6 @@
 use crate::{migration, metadata, scylla_session_wrapper::Session, MigrationError, METADATA_KEYSPACE};
 use clap::Args;
 use scylla::client::session_builder::SessionBuilder;
-use scylla::statement::Consistency::Quorum;
-use std::future::Future;
 
 /// Connection and operation settings for the migration CLI.
 ///
@@ -49,6 +47,14 @@ pub async fn connect(config: &Config) -> Result<Session, MigrationError> {
     Ok(Session::new(session))
 }
 
+/// Environment variable through which `scylla-rs-migrate run --limit N` asks the migration
+/// binary to apply at most `N` pending migrations. Read by [`dispatch`].
+pub const MIGRATE_LIMIT_ENV: &str = "SCYLLA_MIGRATE_LIMIT";
+
+/// Environment variable through which `scylla-rs-migrate rollback --count N` asks the
+/// migration binary to roll back the last `N` applied migrations. Read by [`dispatch`].
+pub const ROLLBACK_COUNT_ENV: &str = "SCYLLA_ROLLBACK_COUNT";
+
 /// Runs all pending migrations inside a distributed schema lock.
 ///
 /// Opens a session via [`connect`], then delegates to [`migrate`][crate::migrate].
@@ -57,10 +63,9 @@ pub async fn connect(config: &Config) -> Result<Session, MigrationError> {
 /// # Errors
 ///
 /// Returns `Err` if connection, setup, locking, or any migration fails.
-pub async fn run<F, Fut>(config: Config, migrate_all: F) -> Result<(), MigrationError>
+pub async fn run<F>(config: Config, migrate_all: F) -> Result<(), MigrationError>
 where
-    F: FnOnce(&Session, &str, &str) -> Fut,
-    Fut: Future<Output = Result<(), MigrationError>>,
+    F: AsyncFnOnce(&Session, &str, &str) -> Result<(), MigrationError>,
 {
     let session = connect(&config).await?;
     migration::migrate(
@@ -68,7 +73,7 @@ where
         &config.keyspace,
         config.lock_timeout_secs,
         &config.metadata_keyspace,
-        migrate_all,
+        |s, ks, mks| migrate_all(s, ks, mks),
     )
     .await
 }
@@ -76,11 +81,14 @@ where
 /// Applies at most `count` pending migrations inside a distributed schema lock.
 ///
 /// Pass the generated `migrate_up` function as `migrate_up_fn`. It is produced alongside
-/// `migrate_all` by [`define_migrations!`][scylla_rs_migrate::define_migrations].
-pub async fn run_partial<F, Fut>(config: Config, count: usize, migrate_up_fn: F) -> Result<(), MigrationError>
+/// `migrate_all` by [`define_migrations!`][crate::define_migrations].
+///
+/// # Errors
+///
+/// Returns `Err` if connection, setup, locking, or any migration fails.
+pub async fn run_partial<F>(config: Config, count: usize, migrate_up_fn: F) -> Result<(), MigrationError>
 where
-    F: FnOnce(&Session, &str, &str, usize) -> Fut,
-    Fut: Future<Output = Result<(), MigrationError>>,
+    F: AsyncFnOnce(&Session, &str, &str, usize) -> Result<(), MigrationError>,
 {
     let session = connect(&config).await?;
     migration::migrate_partial(
@@ -89,7 +97,7 @@ where
         config.lock_timeout_secs,
         &config.metadata_keyspace,
         count,
-        migrate_up_fn,
+        |s, ks, mks, n| migrate_up_fn(s, ks, mks, n),
     )
     .await
 }
@@ -97,11 +105,14 @@ where
 /// Rolls back the last `count` applied migrations inside a distributed schema lock.
 ///
 /// Pass the generated `migrate_down` function as `migrate_down_fn`. It is produced alongside
-/// `migrate_all` by [`define_migrations!`][scylla_rs_migrate::define_migrations].
-pub async fn rollback<F, Fut>(config: Config, count: usize, migrate_down_fn: F) -> Result<(), MigrationError>
+/// `migrate_all` by [`define_migrations!`][crate::define_migrations].
+///
+/// # Errors
+///
+/// Returns `Err` if connection, locking, or any rollback fails.
+pub async fn rollback<F>(config: Config, count: usize, migrate_down_fn: F) -> Result<(), MigrationError>
 where
-    F: FnOnce(&Session, &str, &str, usize) -> Fut,
-    Fut: Future<Output = Result<(), MigrationError>>,
+    F: AsyncFnOnce(&Session, &str, &str, usize) -> Result<(), MigrationError>,
 {
     let session = connect(&config).await?;
     migration::rollback(
@@ -110,9 +121,75 @@ where
         config.lock_timeout_secs,
         &config.metadata_keyspace,
         count,
-        migrate_down_fn,
+        |s, ks, mks, n| migrate_down_fn(s, ks, mks, n),
     )
     .await
+}
+
+/// What a migration binary was asked to do by the `scylla-rs-migrate` CLI tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    All,
+    Up(usize),
+    Down(usize),
+}
+
+fn parse_count(name: &'static str, value: Option<String>) -> Result<Option<usize>, MigrationError> {
+    value
+        .map(|v| {
+            v.trim()
+                .parse::<usize>()
+                .map_err(|_| MigrationError::InvalidEnvironmentVariable { name, value: v })
+        })
+        .transpose()
+}
+
+fn parse_mode(limit: Option<String>, rollback_count: Option<String>) -> Result<Mode, MigrationError> {
+    let limit = parse_count(MIGRATE_LIMIT_ENV, limit)?;
+    let rollback_count = parse_count(ROLLBACK_COUNT_ENV, rollback_count)?;
+    match (limit, rollback_count) {
+        (None, None) => Ok(Mode::All),
+        (Some(n), None) => Ok(Mode::Up(n)),
+        (None, Some(n)) => Ok(Mode::Down(n)),
+        (Some(_), Some(n)) => Err(MigrationError::InvalidEnvironmentVariable {
+            name: ROLLBACK_COUNT_ENV,
+            value: format!("{n} (cannot be combined with {MIGRATE_LIMIT_ENV})"),
+        }),
+    }
+}
+
+/// Entry point for a migration binary driven by the `scylla-rs-migrate` CLI tool.
+///
+/// Calls [`run`], [`run_partial`] or [`rollback`] depending on which of
+/// [`MIGRATE_LIMIT_ENV`] / [`ROLLBACK_COUNT_ENV`] the CLI tool set, so
+/// `scylla-rs-migrate run`, `run --limit N` and `rollback --count N` all work against the
+/// same binary. Pass the three functions generated by
+/// [`define_migrations!`][crate::define_migrations]:
+///
+/// ```rust,ignore
+/// cli::dispatch(config, migrations::migrate_all, migrations::migrate_up, migrations::migrate_down).await
+/// ```
+///
+/// # Errors
+///
+/// Returns `Err(InvalidEnvironmentVariable)` if either variable is not a non-negative
+/// integer or both are set, and otherwise any error from the selected operation.
+pub async fn dispatch<A, U, D>(
+    config: Config,
+    migrate_all: A,
+    migrate_up: U,
+    migrate_down: D,
+) -> Result<(), MigrationError>
+where
+    A: AsyncFnOnce(&Session, &str, &str) -> Result<(), MigrationError>,
+    U: AsyncFnOnce(&Session, &str, &str, usize) -> Result<(), MigrationError>,
+    D: AsyncFnOnce(&Session, &str, &str, usize) -> Result<(), MigrationError>,
+{
+    match parse_mode(std::env::var(MIGRATE_LIMIT_ENV).ok(), std::env::var(ROLLBACK_COUNT_ENV).ok())? {
+        Mode::All => run(config, migrate_all).await,
+        Mode::Up(n) => run_partial(config, n, migrate_up).await,
+        Mode::Down(n) => rollback(config, n, migrate_down).await,
+    }
 }
 
 /// Outcome of a [`baseline`] call.
@@ -186,7 +263,7 @@ pub async fn status(
             "SELECT name, status FROM {metadata_keyspace}.migrations WHERE ks = ?"
         ))
         .await?;
-    prepared.set_consistency(Quorum);
+    prepared.set_consistency(crate::metadata::METADATA_CONSISTENCY);
 
     let result = session.execute(&prepared, (keyspace,)).await?;
     let rows_result = result.into_rows_result()?;
@@ -240,4 +317,33 @@ pub async fn revalidate_all(
         }
     }
     Ok(RevalidateAllReport { revalidated, skipped })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_mode_defaults_to_all() {
+        assert_eq!(parse_mode(None, None).expect("valid"), Mode::All);
+    }
+
+    #[test]
+    fn parse_mode_reads_limit_and_rollback() {
+        assert_eq!(parse_mode(Some("3".into()), None).expect("valid"), Mode::Up(3));
+        assert_eq!(parse_mode(None, Some(" 2 ".into())).expect("valid"), Mode::Down(2));
+    }
+
+    #[test]
+    fn parse_mode_rejects_garbage_and_conflicts() {
+        assert!(matches!(
+            parse_mode(Some("x".into()), None),
+            Err(MigrationError::InvalidEnvironmentVariable { name: MIGRATE_LIMIT_ENV, .. })
+        ));
+        assert!(matches!(
+            parse_mode(None, Some("-1".into())),
+            Err(MigrationError::InvalidEnvironmentVariable { name: ROLLBACK_COUNT_ENV, .. })
+        ));
+        assert!(parse_mode(Some("1".into()), Some("1".into())).is_err());
+    }
 }

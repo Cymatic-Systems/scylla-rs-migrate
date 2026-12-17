@@ -39,7 +39,8 @@
 //!
 //! The macro scans the given directory at compile time (relative to `CARGO_MANIFEST_DIR`)
 //! and discovers all `.rs` files, excluding `mod.rs`, `lib.rs`, and `main.rs`. Files are
-//! processed in alphabetical order.
+//! processed in alphabetical order. The generated module and `include_str!` paths point at
+//! that directory, so the macro can be invoked from any file.
 //!
 //! No registration step is needed: drop a file in the directory, and it will be included
 //! on the next **clean** build. For incremental builds an extra step is required; see
@@ -115,5 +116,7 @@
 //! }
 //! ```
 //!
-//! In this case `include_str!` paths are resolved relative to the file containing the
-//! `define_migrations!` invocation (the standard Rust rule for `include_str!`).
+//! In explicit list mode, module files and `include_str!` paths are resolved relative to the
+//! file containing the invocation (the standard Rust rules for `mod` and `include_str!`),
+//! so this only works if the migration files are where Rust expects that module's children.
+//! Discovery mode (`define_migrations!("src/migrations")`) has no such constraint.

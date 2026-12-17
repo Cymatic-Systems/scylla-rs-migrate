@@ -91,11 +91,10 @@
 //! | `--limit <n>` | | (none, applies all) |
 //!
 //! When `--limit N` is set, the tool passes `SCYLLA_MIGRATE_LIMIT=N` to the migration
-//! binary's environment. The binary must check this variable and call
-//! [`cli::run_partial`][crate::cli::run_partial] instead of [`cli::run`][crate::cli::run]
-//! when it is present. `SCYLLA_MIGRATE_LIMIT` is **set on the subprocess**, not read by
-//! the CLI tool itself; there is no env var shorthand for `--limit`. See
-//! [`guide::getting_started`][super::getting_started] for the wiring example.
+//! binary, and [`cli::dispatch`][crate::cli::dispatch] uses it to apply only the next `N`
+//! pending migrations. The variable is **set on the subprocess**, not read by the CLI tool
+//! itself; there is no env var shorthand for `--limit`. See
+//! [`guide::getting_started`][super::getting_started] for the binary setup.
 //!
 //! The `run` command is a thin wrapper; the actual migration logic runs inside your
 //! project's binary. Exit codes from the binary are forwarded.
@@ -233,10 +232,9 @@
 //! scylla-rs-migrate rollback [--uri <uri>] --keyspace <ks> [--count <n>] [--bin <name>]
 //! ```
 //!
-//! Invokes `cargo run --bin <bin> --` with `SCYLLA_ROLLBACK_COUNT=N` set in the environment.
-//! The migration binary must check this variable and call [`cli::rollback`][crate::cli::rollback]
-//! when it is present. See [`guide::getting_started`][super::getting_started] for the wiring
-//! example.
+//! Invokes `cargo run --bin <bin> --` with `SCYLLA_ROLLBACK_COUNT=N` set in the environment,
+//! which [`cli::dispatch`][crate::cli::dispatch] uses to roll back instead of migrating. See
+//! [`guide::getting_started`][super::getting_started] for the binary setup.
 //!
 //! Migrations are rolled back in reverse order: the most recently applied migration is
 //! undone first. Each rollback runs the migration's `down` function and removes its record
@@ -305,6 +303,20 @@
 //!     metadata_keyspace: scylla_rs_migrate::METADATA_KEYSPACE.to_owned(),
 //! };
 //! let session = connect(&config).await?;
+//! ```
+//!
+//! ### `cli::dispatch`: entry point for a migration binary
+//!
+//! Picks `run`, `run_partial` or `rollback` based on the environment variables the CLI tool
+//! sets. This is what a binary driven by `scylla-rs-migrate run` / `rollback` should call:
+//!
+//! ```rust,ignore
+//! scylla_rs_migrate::cli::dispatch(
+//!     config,
+//!     migrations::migrate_all,
+//!     migrations::migrate_up,
+//!     migrations::migrate_down,
+//! ).await?;
 //! ```
 //!
 //! ### `cli::run`: apply all pending migrations

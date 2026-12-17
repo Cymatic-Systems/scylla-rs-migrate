@@ -37,14 +37,16 @@ fn define_migrations_path(input: TokenStream) -> TokenStream {
         None => PathBuf::from(&path),
     };
 
-    let Ok(stems) = list_source_files(dir) else { return TokenStream::new() };
+    let Ok(stems) = list_source_files(&dir) else { return TokenStream::new() };
 
-    // Build (stem, module_name) pairs. When they differ, a #[path] attribute is needed.
+    // Build (absolute file path, module_name) pairs. Absolute paths make the generated
+    // `#[path]` and `include_str!` independent of which file invokes the macro: both would
+    // otherwise resolve relative to the invoking file, not to the scanned directory.
     let entries: Vec<(String, String)> = stems
         .into_iter()
         .map(|s| {
-            let m = to_module_name(s.clone());
-            (s, m)
+            let file = dir.join(format!("{s}.rs")).to_string_lossy().into_owned();
+            (file, to_module_name(s))
         })
         .collect();
 
@@ -67,11 +69,8 @@ fn define_migrations_explicit(input: TokenStream) -> TokenStream {
 fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
     let mut code = String::new();
 
-    for (stem, module_name) in entries {
-        if stem != module_name {
-            code.push_str(&format!("#[path = \"{stem}.rs\"]\n"));
-        }
-        code.push_str(&format!("mod {module_name};\n"));
+    for (file, module_name) in entries {
+        code.push_str(&format!("#[path = {file:?}]\nmod {module_name};\n"));
     }
 
     let tags: Vec<String> = entries.iter().map(|(_, m)| format!("\"{m}\"")).collect();
@@ -88,9 +87,9 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
     code.push_str(&format!(
         "::scylla_rs_migrate::check_missing_migrations(session, keyspace, metadata_keyspace, &[{tags_expr}]).await?;\n",
     ));
-    for (stem, module_name) in entries {
+    for (file, module_name) in entries {
         code.push_str(&format!(
-            "::scylla_rs_migrate::run_migration(session, keyspace, metadata_keyspace, \"{module_name}\", {module_name}::up, {module_name}::down, include_str!(\"{stem}.rs\")).await?;\n"
+            "::scylla_rs_migrate::run_migration(session, keyspace, metadata_keyspace, \"{module_name}\", {module_name}::up, {module_name}::down, include_str!({file:?})).await?;\n"
         ));
     }
     code.push_str("::core::result::Result::Ok(())\n}\n");
@@ -107,10 +106,10 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
     ));
 
     // migrate_up
-    code.push_str(&generate_migrate_up(entries, false));
+    code.push_str(&generate_migrate_up(entries));
 
     // migrate_down
-    code.push_str(&generate_migrate_down(entries, false));
+    code.push_str(&generate_migrate_down(entries));
 
     code.parse().unwrap_or_else(|e| {
         syn::Error::new(Span::call_site(), format!("generated invalid code: {e}"))
@@ -120,8 +119,8 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
 }
 
 fn generate_code_explicit(module_names: &[String]) -> TokenStream {
-    // Convert module names to (stem, module_name) pairs; for explicit mode they are equal.
-    let entries: Vec<(String, String)> = module_names.iter().map(|n| (n.clone(), n.clone())).collect();
+    // (file, module_name) pairs; files resolve relative to the invoking file, like `mod`.
+    let entries: Vec<(String, String)> = module_names.iter().map(|n| (format!("{n}.rs"), n.clone())).collect();
 
     let mut code = String::new();
 
@@ -162,10 +161,10 @@ fn generate_code_explicit(module_names: &[String]) -> TokenStream {
     ));
 
     // migrate_up
-    code.push_str(&generate_migrate_up(&entries, true));
+    code.push_str(&generate_migrate_up(&entries));
 
     // migrate_down
-    code.push_str(&generate_migrate_down(&entries, true));
+    code.push_str(&generate_migrate_down(&entries));
 
     code.parse().unwrap_or_else(|e| {
         syn::Error::new(Span::call_site(), format!("generated invalid code: {e}"))
@@ -176,9 +175,10 @@ fn generate_code_explicit(module_names: &[String]) -> TokenStream {
 
 /// Generates the `migrate_up(session, keyspace, metadata_keyspace, count)` function.
 ///
-/// `is_explicit` controls whether `include_str!` paths use `"{stem}.rs"` (always the case
-/// for explicit mode where stem == module_name) or the discovery-mode `"{stem}.rs"` path.
-fn generate_migrate_up(entries: &[(String, String)], _is_explicit: bool) -> String {
+/// Each entry is `(file, module_name)`, where `file` is the path passed to `include_str!`:
+/// absolute in discovery mode, `"{module_name}.rs"` (relative to the invoking file) in
+/// explicit mode.
+fn generate_migrate_up(entries: &[(String, String)]) -> String {
     let mut code = String::new();
     let count_param = if entries.is_empty() { "_count" } else { "count" };
     code.push_str(&format!(
@@ -206,11 +206,11 @@ fn generate_migrate_up(entries: &[(String, String)], _is_explicit: bool) -> Stri
          .await?.into_iter().take(count).collect();\n"
     ));
 
-    for (stem, module_name) in entries {
+    for (file, module_name) in entries {
         code.push_str(&format!(
             "if pending.contains(\"{module_name}\") {{ \
             ::scylla_rs_migrate::run_migration(session, keyspace, metadata_keyspace, \"{module_name}\", \
-            {module_name}::up, {module_name}::down, include_str!(\"{stem}.rs\")).await?; }}\n"
+            {module_name}::up, {module_name}::down, include_str!({file:?})).await?; }}\n"
         ));
     }
 
@@ -221,7 +221,7 @@ fn generate_migrate_up(entries: &[(String, String)], _is_explicit: bool) -> Stri
 /// Generates the `migrate_down(session, keyspace, metadata_keyspace, count)` function.
 ///
 /// Migrations are rolled back in reverse declaration order.
-fn generate_migrate_down(entries: &[(String, String)], _is_explicit: bool) -> String {
+fn generate_migrate_down(entries: &[(String, String)]) -> String {
     let mut code = String::new();
     let count_param = if entries.is_empty() { "_count" } else { "count" };
     code.push_str(&format!(

@@ -67,9 +67,9 @@
 //! - A developer ran manual DDL (`CREATE TABLE`, `ALTER TABLE`, etc.) directly against the
 //!   database.
 //! - Another tool modified the keyspace.
-//! - A previous migration run was interrupted after DDL executed but before the hash was
-//!   recorded (e.g. the process was killed). The migrations are not recorded either, so
-//!   re-running will attempt them again.
+//! - A previous migration run was killed after a migration's DDL executed but before the
+//!   migration and the hash were recorded. (A run that fails with an error still records
+//!   the hash, so only a crash or kill leads here.)
 //!
 //! **Responding to `SchemaMismatch`:** Identify what changed outside the migration system.
 //! You have two options:
@@ -175,9 +175,11 @@
 //!
 //! Replace `scylla_rs_migrate` with your custom metadata keyspace name if applicable.
 //!
-//! **Consistency:** Lock operations and schema version reads/writes use `Consistency::Quorum`.
-//! Migration execution uses whatever consistency the passed [`Session`][crate::Session] is
-//! configured with.
+//! **Consistency:** All reads and writes of the metadata tables use `Consistency::Quorum`,
+//! and the lightweight transactions (lock, unlock and the schema version write) use
+//! `SerialConsistency::Serial`, so the lock holds across datacenters. The schema version
+//! can only be written by the current lock holder. Migration execution uses whatever
+//! consistency the passed [`Session`][crate::Session] is configured with.
 //!
 //! **Keyspace isolation:** Each managed keyspace has its own row in `migrations` and
 //! `migrations_metadata`. Lock acquisition for keyspace A does not affect keyspace B.

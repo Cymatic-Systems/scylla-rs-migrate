@@ -45,6 +45,15 @@ pub enum MigrationError {
     #[error("Migration lock is held by another instance")]
     LockNotAcquired,
 
+    #[error("Migration lock expired or was taken over before the run finished; another instance may have run migrations concurrently")]
+    LockExpired,
+
+    #[error("Invalid lock timeout {0}: must be between 1 and 630720000 seconds")]
+    InvalidLockTimeout(i64),
+
+    #[error("Invalid value '{value}' for environment variable {name}")]
+    InvalidEnvironmentVariable { name: &'static str, value: String },
+
     #[error("Migration '{0}' source has changed since it was applied; editing applied migrations is not allowed")]
     ChecksumMismatch(String),
 

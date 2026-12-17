@@ -1,7 +1,12 @@
 use std::future::Future;
 
+use uuid::Uuid;
+
 use crate::scylla_session_wrapper::Session;
 use crate::{metadata, metadata::migration_errors::MigrationError};
+
+/// Largest TTL CQL accepts (20 years), in seconds.
+const MAX_LOCK_TIMEOUT_SECS: i64 = 630_720_000;
 
 /// Validates that `ks` is a safe CQL keyspace name.
 ///
@@ -14,11 +19,109 @@ fn validate_metadata_keyspace(ks: &str) -> Result<(), MigrationError> {
     Ok(())
 }
 
+/// Validates the lock TTL. Zero is rejected because a CQL TTL of 0 means "never expires",
+/// which would leave the lock held forever if the holder crashed.
+fn validate_lock_timeout(secs: i64) -> Result<(), MigrationError> {
+    if (1..=MAX_LOCK_TIMEOUT_SECS).contains(&secs) {
+        Ok(())
+    } else {
+        Err(MigrationError::InvalidLockTimeout(secs))
+    }
+}
+
+/// Fails with `PotentiallyUnmanagedKeyspace` if `keyspace` has tables but no recorded
+/// migrations in `metadata_keyspace`.
+async fn ensure_keyspace_is_managed(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+) -> Result<(), MigrationError> {
+    let recorded = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
+    if recorded.is_empty() && metadata::schema_utils::keyspace_has_tables(session, keyspace).await? {
+        return Err(MigrationError::PotentiallyUnmanagedKeyspace {
+            keyspace: keyspace.to_owned(),
+            metadata_keyspace: metadata_keyspace.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Runs `body` while holding the distributed schema lock for `keyspace`.
+///
+/// The lock is always released, whatever happens while it is held, and the first error
+/// encountered is the one returned. Once `body` has run, the stored schema version is
+/// updated even if `body` failed: migrations that completed before the failure are already
+/// recorded, so the stored version has to match the schema they left behind.
+async fn with_schema_lock<B, Fut>(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+    schema_lock_timeout: i64,
+    body: B,
+) -> Result<(), MigrationError>
+where
+    B: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(), MigrationError>>,
+{
+    let Some(lock) =
+        metadata::common::lock_schema_updates(session, keyspace, metadata_keyspace, schema_lock_timeout).await?
+    else {
+        return Err(MigrationError::LockNotAcquired);
+    };
+
+    let result = run_locked(session, keyspace, metadata_keyspace, lock, body).await;
+
+    match metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await {
+        Ok(true) => {}
+        Ok(false) => log::warn!(
+            "Migration lock for keyspace {keyspace} had already expired or been taken over when releasing it"
+        ),
+        Err(unlock_err) => {
+            if result.is_ok() {
+                return Err(unlock_err);
+            }
+            log::error!("Failed to release migration lock for keyspace {keyspace}: {unlock_err}");
+        }
+    }
+    result
+}
+
+async fn run_locked<B, Fut>(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+    lock: Uuid,
+    body: B,
+) -> Result<(), MigrationError>
+where
+    B: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(), MigrationError>>,
+{
+    metadata::common::check_schema_consistency(session, keyspace, metadata_keyspace).await?;
+
+    let body_result = body().await;
+    let update_result = metadata::common::update_migration_metadata(session, keyspace, metadata_keyspace, lock).await;
+
+    match (body_result, update_result) {
+        (Err(body_err), Err(update_err)) => {
+            log::error!("Failed to record schema version for keyspace {keyspace} after a failed run: {update_err}");
+            Err(body_err)
+        }
+        (body_result, update_result) => body_result.and(update_result),
+    }
+}
+
 /// Runs all pending migrations inside a distributed schema lock.
 ///
-/// Calls `setup::execute` to ensure the metadata keyspace and tables exist, acquires
-/// the CAS lock, invokes `migrate_all_fn`, updates the stored schema version, and
-/// releases the lock. If the lock cannot be acquired, returns `Err(LockNotAcquired)`.
+/// Ensures the metadata tables exist, then runs `migrate_all_fn` under the lock. The lock
+/// is always released before returning, and the stored schema version always reflects the
+/// migrations that were recorded, even when the run fails partway through.
+///
+/// `up` and `down` functions run with `session` switched to `keyspace` (`USE keyspace`), so
+/// they can use unqualified table names. This changes the current keyspace of `session`.
+///
+/// `schema_lock_timeout` is the lock TTL in seconds (1 to 630720000). If the process dies
+/// while holding the lock, other instances can acquire it once the TTL has passed.
 ///
 /// Pass [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] as `metadata_keyspace` to use the
 /// default (`scylla_rs_migrate`). Pass a custom string to isolate metadata for this project.
@@ -26,8 +129,9 @@ fn validate_metadata_keyspace(ks: &str) -> Result<(), MigrationError> {
 ///
 /// # Errors
 ///
-/// Returns `Err` if setup, locking, schema consistency check, `migrate_all_fn`, or the
-/// metadata update fails.
+/// Returns `Err(LockNotAcquired)` if another instance holds the lock, or `Err` if
+/// validation, setup, the schema consistency check, `migrate_all_fn`, or recording the
+/// schema version fails.
 pub async fn migrate<'s, F, Fut>(
     session: &'s Session,
     keyspace: &'s str,
@@ -40,34 +144,18 @@ where
     Fut: Future<Output = Result<(), MigrationError>> + 's,
 {
     validate_metadata_keyspace(metadata_keyspace)?;
-
+    validate_lock_timeout(schema_lock_timeout)?;
     metadata::setup::execute(session, keyspace, metadata_keyspace).await?;
+    ensure_keyspace_is_managed(session, keyspace, metadata_keyspace).await?;
 
-    let recorded = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
-    if recorded.is_empty() && metadata::schema_utils::keyspace_has_tables(session, keyspace).await? {
-        return Err(MigrationError::PotentiallyUnmanagedKeyspace {
-            keyspace: keyspace.to_owned(),
-            metadata_keyspace: metadata_keyspace.to_owned(),
-        });
-    }
-
-    let Some(lock) =
-        metadata::common::lock_schema_updates(session, keyspace, metadata_keyspace, schema_lock_timeout).await?
-    else {
-        return Err(MigrationError::LockNotAcquired);
-    };
-
-    metadata::common::check_schema_consistency(session, keyspace, metadata_keyspace).await?;
-
-    if let Err(e) = migrate_all_fn(session, keyspace, metadata_keyspace).await {
-        metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
-        return Err(e);
-    };
-
-    metadata::common::update_migration_metadata(session, keyspace, metadata_keyspace).await?;
-
-    metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
-    Ok(())
+    with_schema_lock(
+        session,
+        keyspace,
+        metadata_keyspace,
+        schema_lock_timeout,
+        || migrate_all_fn(session, keyspace, metadata_keyspace),
+    )
+    .await
 }
 
 /// Runs a single migration's `up` function and records it on success.
@@ -205,18 +293,13 @@ where
 
 /// Runs at most `count` pending migrations inside a distributed schema lock.
 ///
-/// Behaves identically to [`migrate`] but delegates to `migrate_up_fn(session, keyspace,
-/// metadata_keyspace, count)` instead of a function with no count parameter. The generated
-/// `migrate_up` function (from [`define_migrations!`][crate::define_migrations]) implements
-/// this signature and limits execution to the first `count` pending migrations.
-///
-/// Pass [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] as `metadata_keyspace` to use the
-/// default (`scylla_rs_migrate`).
+/// Same as [`migrate`], but runs `migrate_up_fn(session, keyspace, metadata_keyspace, count)`.
+/// Pass the `migrate_up` function generated by
+/// [`define_migrations!`][crate::define_migrations].
 ///
 /// # Errors
 ///
-/// Returns `Err` if setup, locking, schema consistency check, `migrate_up_fn`, or the
-/// metadata update fails.
+/// Same as [`migrate`].
 pub async fn migrate_partial<'s, F, Fut>(
     session: &'s Session,
     keyspace: &'s str,
@@ -230,49 +313,32 @@ where
     Fut: Future<Output = Result<(), MigrationError>> + 's,
 {
     validate_metadata_keyspace(metadata_keyspace)?;
-
+    validate_lock_timeout(schema_lock_timeout)?;
     metadata::setup::execute(session, keyspace, metadata_keyspace).await?;
+    ensure_keyspace_is_managed(session, keyspace, metadata_keyspace).await?;
 
-    let recorded = metadata::common::get_executed_migrations(session, keyspace, metadata_keyspace).await?;
-    if recorded.is_empty() && metadata::schema_utils::keyspace_has_tables(session, keyspace).await? {
-        return Err(MigrationError::PotentiallyUnmanagedKeyspace {
-            keyspace: keyspace.to_owned(),
-            metadata_keyspace: metadata_keyspace.to_owned(),
-        });
-    }
-
-    let Some(lock) =
-        metadata::common::lock_schema_updates(session, keyspace, metadata_keyspace, schema_lock_timeout).await?
-    else {
-        return Err(MigrationError::LockNotAcquired);
-    };
-
-    metadata::common::check_schema_consistency(session, keyspace, metadata_keyspace).await?;
-
-    if let Err(e) = migrate_up_fn(session, keyspace, metadata_keyspace, count).await {
-        metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
-        return Err(e);
-    };
-
-    metadata::common::update_migration_metadata(session, keyspace, metadata_keyspace).await?;
-    metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
-    Ok(())
+    with_schema_lock(
+        session,
+        keyspace,
+        metadata_keyspace,
+        schema_lock_timeout,
+        || migrate_up_fn(session, keyspace, metadata_keyspace, count),
+    )
+    .await
 }
 
 /// Rolls back the last `count` applied migrations inside a distributed schema lock.
 ///
-/// Acquires the CAS lock, runs `migrate_down_fn(session, keyspace, metadata_keyspace, count)`,
-/// updates the stored schema version, and releases the lock. The generated `migrate_down`
-/// function (from [`define_migrations!`][crate::define_migrations]) implements this signature
-/// and rolls back migrations in reverse order.
-///
-/// Pass [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] as `metadata_keyspace` to use the
-/// default (`scylla_rs_migrate`).
+/// Runs `migrate_down_fn(session, keyspace, metadata_keyspace, count)` under the same lock
+/// and guarantees as [`migrate`]. Pass the `migrate_down` function generated by
+/// [`define_migrations!`][crate::define_migrations]. Like [`migrate`], this switches
+/// `session` to `keyspace` before any `down` function runs.
 ///
 /// # Errors
 ///
-/// Returns `Err` if locking, schema consistency check, `migrate_down_fn`, or the metadata
-/// update fails.
+/// Returns `Err(LockNotAcquired)` if another instance holds the lock, or `Err` if
+/// validation, switching keyspace, the schema consistency check, `migrate_down_fn`, or
+/// recording the schema version fails.
 pub async fn rollback<'s, F, Fut>(
     session: &'s Session,
     keyspace: &'s str,
@@ -286,23 +352,17 @@ where
     Fut: Future<Output = Result<(), MigrationError>> + 's,
 {
     validate_metadata_keyspace(metadata_keyspace)?;
+    validate_lock_timeout(schema_lock_timeout)?;
+    session.use_keyspace(keyspace, false).await?;
 
-    let Some(lock) =
-        metadata::common::lock_schema_updates(session, keyspace, metadata_keyspace, schema_lock_timeout).await?
-    else {
-        return Err(MigrationError::LockNotAcquired);
-    };
-
-    metadata::common::check_schema_consistency(session, keyspace, metadata_keyspace).await?;
-
-    if let Err(e) = migrate_down_fn(session, keyspace, metadata_keyspace, count).await {
-        metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
-        return Err(e);
-    };
-
-    metadata::common::update_migration_metadata(session, keyspace, metadata_keyspace).await?;
-    metadata::common::unlock_schema_updates(session, keyspace, metadata_keyspace, lock).await?;
-    Ok(())
+    with_schema_lock(
+        session,
+        keyspace,
+        metadata_keyspace,
+        schema_lock_timeout,
+        || migrate_down_fn(session, keyspace, metadata_keyspace, count),
+    )
+    .await
 }
 
 /// Updates the stored checksum for `tag` to match the current `source`.
@@ -412,18 +472,74 @@ pub async fn check_missing_migrations(
     Ok(())
 }
 
+/// Splits a CQL script into statements on `;`, ignoring semicolons inside string literals
+/// (`'...'`), quoted identifiers (`"..."`), `$$`-quoted function bodies and comments
+/// (`--`, `//`, `/* */`). Statements that contain nothing but comments are dropped.
 fn split_statements(cql: &str) -> impl Iterator<Item = &str> {
-    cql.split(';').map(str::trim).filter(|s| !s.is_empty())
+    let bytes = cql.as_bytes();
+    let len = bytes.len();
+    // Index just past the first occurrence of `pat` at or after `from`, or `len`.
+    let skip_past = |from: usize, pat: &str| cql[from..].find(pat).map_or(len, |p| from + p + pat.len());
+
+    let mut statements = Vec::new();
+    let mut start = 0;
+    let mut has_code = false;
+    let mut i = 0;
+    while i < len {
+        let next = bytes.get(i + 1).copied();
+        match (bytes[i], next) {
+            (quote @ (b'\'' | b'"'), _) => {
+                has_code = true;
+                i += 1;
+                // A doubled quote is an escaped quote inside the literal.
+                while i < len {
+                    if bytes[i] == quote {
+                        if bytes.get(i + 1) == Some(&quote) {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            (b'$', Some(b'$')) => {
+                has_code = true;
+                i = skip_past(i + 2, "$$");
+            }
+            (b'-', Some(b'-')) | (b'/', Some(b'/')) => i = skip_past(i + 2, "\n"),
+            (b'/', Some(b'*')) => i = skip_past(i + 2, "*/"),
+            (b';', _) => {
+                if has_code {
+                    statements.push(cql[start..i].trim());
+                }
+                start = i + 1;
+                has_code = false;
+                i += 1;
+            }
+            (c, _) => {
+                has_code |= !c.is_ascii_whitespace();
+                i += 1;
+            }
+        }
+    }
+    if has_code {
+        statements.push(cql[start..].trim());
+    }
+    statements.into_iter()
 }
 
-/// Splits `cql` on `;` and executes each statement as a prepared query.
+/// Splits `cql` into statements and executes them in order, unprepared.
+///
+/// Statements are separated by `;`. Semicolons inside string literals, quoted identifiers,
+/// `$$`-quoted function bodies and comments do not split a statement.
 ///
 /// # Errors
 ///
-/// Returns `Err` if any statement fails to prepare or execute.
+/// Returns `Err` at the first statement that fails; later statements are not run.
 pub async fn execute_statements(session: &Session, cql: &str) -> Result<(), MigrationError> {
     for stmt in split_statements(cql) {
-        #[cfg(debug_assertions)]
         log::trace!("Executing CQL statement: {}", stmt);
         if let Err(e) = session.query_unpaged(stmt, ()).await {
             log::error!("An error occurred while executing CQL statement: {}", e);
@@ -465,6 +581,50 @@ mod tests {
     fn whitespace_only_input_produces_no_statements() {
         let stmts: Vec<_> = split_statements("  \n  ").collect();
         assert_eq!(stmts.len(), 0);
+    }
+
+    #[test]
+    fn semicolon_inside_string_literal_does_not_split() {
+        let stmts: Vec<_> =
+            split_statements("INSERT INTO t (a) VALUES ('x;y'); INSERT INTO t (a) VALUES ('it''s;')").collect();
+        assert_eq!(stmts, ["INSERT INTO t (a) VALUES ('x;y')", "INSERT INTO t (a) VALUES ('it''s;')"]);
+    }
+
+    #[test]
+    fn semicolon_inside_function_bodies_does_not_split() {
+        let udf_quoted = "CREATE FUNCTION f(x int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE lua AS 'return x; '";
+        let udf_dollar = "CREATE FUNCTION g(x int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE java AS $$ return x; $$";
+        let script = format!("{udf_quoted};\n{udf_dollar};");
+        let stmts: Vec<_> = split_statements(&script).collect();
+        assert_eq!(stmts, [udf_quoted, udf_dollar]);
+    }
+
+    #[test]
+    fn semicolon_inside_quoted_identifier_does_not_split() {
+        let stmts: Vec<_> = split_statements(r#"CREATE TABLE "we;ird" (id int PRIMARY KEY)"#).collect();
+        assert_eq!(stmts.len(), 1);
+    }
+
+    #[test]
+    fn comments_do_not_split_and_comment_only_statements_are_dropped() {
+        let script = "-- setup; part one\nCREATE TABLE a (id int PRIMARY KEY); // trailing; note\n\
+                      /* block; comment */ CREATE TABLE b (id int PRIMARY KEY);\n-- end;";
+        let stmts: Vec<_> = split_statements(script).collect();
+        assert_eq!(stmts.len(), 2);
+        assert!(stmts[0].ends_with("CREATE TABLE a (id int PRIMARY KEY)"));
+        assert!(stmts[1].ends_with("CREATE TABLE b (id int PRIMARY KEY)"));
+    }
+
+    #[test]
+    fn lock_timeout_bounds() {
+        assert!(validate_lock_timeout(1).is_ok());
+        assert!(validate_lock_timeout(MAX_LOCK_TIMEOUT_SECS).is_ok());
+        for bad in [0, -1, MAX_LOCK_TIMEOUT_SECS + 1] {
+            assert!(matches!(
+                validate_lock_timeout(bad),
+                Err(MigrationError::InvalidLockTimeout(v)) if v == bad
+            ));
+        }
     }
 
     #[test]

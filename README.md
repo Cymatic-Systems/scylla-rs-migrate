@@ -165,7 +165,7 @@ path = "src/bin/migrate.rs"
 ```rust
 // src/bin/migrate.rs
 use clap::Parser;
-use scylla_rs_migrate::cli::{run, Config};
+use scylla_rs_migrate::cli::{dispatch, Config};
 
 // Normally this would be placed in a file, but you can leave it like this for simplicity.
 mod migrations {
@@ -182,7 +182,8 @@ struct Args {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    run(args.config, migrations::migrate_all)
+    // does "run", "partial_run" or "rollback" depending on what params were passed to the CLI
+    dispatch(args.config, migrations::migrate_all, migrations::migrate_up, migrations::migrate_down)
         .await
         .expect("migration failed");
 }
@@ -192,6 +193,8 @@ You can run it via the CLI tool:
 
 ```bash
 scylla-rs-migrate run --uri localhost:9042 --keyspace my_app --user admin --password secret
+scylla-rs-migrate run --keyspace my_app --limit 1        # apply single next pending migration
+scylla-rs-migrate rollback --keyspace my_app --count 1   # rolls back the last applied migration
 ```
 
 ## Running complex migrations

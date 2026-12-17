@@ -1,6 +1,7 @@
+mod fixture_migrations_many;
 mod helpers;
 
-use helpers::{prepared_session_for, Backend};
+use helpers::{bare_session_for, fresh_keyspace, prepared_session_for, uri_for, Backend};
 use rstest::rstest;
 use scylla_rs_migrate::{cli, execute_statements, metadata, run_migration, MigrationError, Session, METADATA_KEYSPACE};
 
@@ -234,4 +235,54 @@ async fn revalidate_all_empty_list_is_noop_expect_ok(
     // Then
     assert_eq!(report.revalidated, 0);
     assert_eq!(report.skipped, 0);
+}
+
+// cli::run / cli::run_partial / cli::rollback with macro-generated functions
+
+async fn config_for(backend: Backend) -> cli::Config {
+    cli::Config {
+        uri: uri_for(backend).await,
+        keyspace: fresh_keyspace(),
+        user: None,
+        password: None,
+        lock_timeout_secs: 30,
+        metadata_keyspace: METADATA_KEYSPACE.to_owned(),
+    }
+}
+
+async fn applied(backend: Backend, keyspace: &str) -> Vec<String> {
+    let session = bare_session_for(backend).await;
+    let mut done: Vec<String> = metadata::common::get_executed_migrations(&session, keyspace, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations")
+        .into_iter()
+        .collect();
+    done.sort();
+    done
+}
+
+#[rstest]
+#[tokio::test]
+async fn cli_run_partial_and_rollback_accept_generated_functions_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let config = config_for(backend).await;
+
+    // When / Then: each call opens its own fresh session, so rollback must also work
+    // without a session that a previous migrate switched to the keyspace.
+    cli::run_partial(config.clone(), 1, fixture_migrations_many::migrate_up)
+        .await
+        .expect("run_partial failed");
+    assert_eq!(applied(backend, &config.keyspace).await, ["v001_alpha"]);
+
+    cli::run(config.clone(), fixture_migrations_many::migrate_all)
+        .await
+        .expect("run failed");
+    assert_eq!(applied(backend, &config.keyspace).await, ["v001_alpha", "v002_beta", "v003_gamma"]);
+
+    cli::rollback(config.clone(), 2, fixture_migrations_many::migrate_down)
+        .await
+        .expect("rollback failed");
+    assert_eq!(applied(backend, &config.keyspace).await, ["v001_alpha"]);
 }
