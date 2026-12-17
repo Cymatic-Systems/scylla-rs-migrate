@@ -7,7 +7,7 @@
 //!
 //! Before running any migrations, `migrate` acquires a CAS (compare-and-swap) lock stored
 //! in `scylla_rs_migrate.migrations_metadata`. The lock prevents concurrent migration runs
-//! when multiple application instances start simultaneously — a common situation in rolling
+//! when multiple application instances start simultaneously, a common situation in rolling
 //! deploys.
 //!
 //! **How it works:**
@@ -24,10 +24,10 @@
 //!
 //! **Lock TTL:** The lock row has a TTL equal to the `schema_lock_timeout` argument passed
 //! to `migrate`. If the lock holder crashes, the TTL ensures the lock eventually expires
-//! and the next instance can proceed. Set the TTL generously — longer than your longest
+//! and the next instance can proceed. Set the TTL generously, longer than your longest
 //! expected migration run.
 //!
-//! **Caveat — slow holder:** If the lock holder is simply slow (not crashed), the TTL may
+//! **Caveat (slow holder):** If the lock holder is simply slow (not crashed), the TTL may
 //! expire before it finishes. Another instance will then acquire the lock and both could
 //! run migrations concurrently. Set the TTL to a value that makes this scenario
 //! practically impossible for your workload.
@@ -74,15 +74,24 @@
 //! **Responding to `SchemaMismatch`:** Identify what changed outside the migration system.
 //! You have two options:
 //!
-//! - **Revert the change** — undo the out-of-band DDL so the schema matches the stored
+//! - **Revert the change:** undo the out-of-band DDL so the schema matches the stored
 //!   hash again. `migrate` will then proceed normally on the next run.
-//! - **Accept the change as the new baseline** — manually update the stored schema version
-//!   to match the current schema. This requires computing the schema UUID that the library
-//!   uses internally, which is not currently exposed through a public API or CLI command.
-//!   For now, the safest path is always to revert the out-of-band change and re-apply it
-//!   as a proper migration.
+//! - **Accept the change as the new baseline:** compute the current schema UUID with
+//!   [`metadata::common::compute_current_schema_uuid`][crate::metadata::common::compute_current_schema_uuid]
+//!   and write it to `migrations_metadata`:
 //!
-//! **Caveat — timing window:** The schema check runs once after lock acquisition. If
+//!   ```rust,ignore
+//!   let uuid = scylla_rs_migrate::metadata::common::compute_current_schema_uuid(&session, "my_keyspace").await?;
+//!   session.query_unpaged(
+//!       "UPDATE scylla_rs_migrate.migrations_metadata SET schema_version = ? WHERE ks = ?",
+//!       (uuid, "my_keyspace"),
+//!   ).await?;
+//!   ```
+//!
+//!   There is no CLI command for this operation; it requires a small Rust program or a
+//!   direct CQL statement with the UUID value.
+//!
+//! **Caveat (timing window):** The schema check runs once after lock acquisition. If
 //! another process makes a schema change between the check and when a migration's DDL
 //! executes, that change will not be detected during this run. The next run will detect it.
 //!
@@ -94,7 +103,7 @@
 //!
 //! **If `down` also fails:** the migration is recorded in the metadata table with
 //! `status = 'FAILED'` and the error from `down` is returned. The original error from
-//! `up` is lost — log it before returning if you need it for diagnostics. Every subsequent
+//! `up` is lost; log it before returning if you need it for diagnostics. Every subsequent
 //! run will return
 //! [`MigrationError::PreviouslyFailedMigration`][crate::MigrationError::PreviouslyFailedMigration]
 //! immediately rather than retrying. See [`guide::errors`][super::errors] for recovery steps.
@@ -131,7 +140,7 @@
 //! `metadata_keyspace` argument to [`migrate`][crate::migrate] to isolate metadata for this
 //! project on a shared cluster.
 //!
-//! **Warning — never change the metadata keyspace on an existing database.** The metadata
+//! **Warning: never change the metadata keyspace on an existing database.** The metadata
 //! keyspace records which migrations have been applied. Switching to a different metadata
 //! keyspace makes every migration appear unapplied. `migrate` will attempt to re-run them:
 //! DDL guarded with `IF NOT EXISTS` will silently succeed, but any `up` step without that
@@ -149,7 +158,7 @@
 //! | `library_version` | `singleton, scylla_rs_migrate_metadata_version` |
 //!
 //! `migrations` has one row per applied migration per managed keyspace. `schema_snapshot`
-//! is a UUID derived from the live schema immediately after that migration completed —
+//! is a UUID derived from the live schema immediately after that migration completed,
 //! useful for auditing what the schema looked like at each step.
 //! `library_version` has a single row that tracks the library's own internal metadata
 //! schema version; it is managed automatically and should not be modified manually.

@@ -130,7 +130,7 @@ fn cassandra_port_sync() -> u16 {
                         // Cassandra advertises its internal Docker IP as broadcast_rpc_address.
                         // The scylla-rs driver follows this for topology reconnects, which fails
                         // from the host. Override to 127.0.0.1 so driver topology discovery uses
-                        // the host-mapped port — same approach as ScyllaDB's --broadcast-rpc-address.
+                        // the host-mapped port, same approach as ScyllaDB's --broadcast-rpc-address.
                         .with_env_var("CASSANDRA_RPC_ADDRESS", "0.0.0.0")
                         .with_env_var("CASSANDRA_BROADCAST_RPC_ADDRESS", "127.0.0.1"),
                 )

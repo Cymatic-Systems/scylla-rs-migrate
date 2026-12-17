@@ -120,7 +120,7 @@ pub async fn update_migration_checksum(
 }
 
 /// The recorded state of a single migration in the metadata table.
-pub(crate) enum MigrationRecord {
+pub enum MigrationRecord {
     /// Migration was applied successfully.
     Applied { checksum: String },
     /// Migration's `up` ran but `down` also failed, leaving the database in an unknown
@@ -130,14 +130,14 @@ pub(crate) enum MigrationRecord {
 
 /// Returns the recorded state for a single migration `tag` in `keyspace`.
 ///
-/// - `Ok(None)` — migration has not been recorded.
-/// - `Ok(Some(MigrationRecord::Applied))` — migration completed successfully.
-/// - `Ok(Some(MigrationRecord::Failed))` — migration failed and rollback also failed.
+/// - `Ok(None)`: migration has not been recorded.
+/// - `Ok(Some(MigrationRecord::Applied))`: migration completed successfully.
+/// - `Ok(Some(MigrationRecord::Failed))`: migration failed and rollback also failed.
 ///
 /// # Errors
 ///
 /// Returns `Err` if the SELECT query fails.
-pub(crate) async fn fetch_migration_state(
+pub async fn fetch_migration_state(
     session: &Session,
     keyspace: &str,
     metadata_keyspace: &str,

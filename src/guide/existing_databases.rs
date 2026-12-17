@@ -8,7 +8,7 @@
 //!
 //! The adoption process has three steps.
 //!
-//! ## Step 1 — Dump the existing schema
+//! ## Step 1: Dump the existing schema
 //!
 //! Use `cqlsh` to export the current schema as CQL DDL:
 //!
@@ -19,7 +19,7 @@
 //! This outputs all `CREATE TABLE`, `CREATE TYPE`, `CREATE INDEX`, and
 //! `CREATE MATERIALIZED VIEW` statements in the correct dependency order.
 //!
-//! ## Step 2 — Write the initial migration
+//! ## Step 2: Write the initial migration
 //!
 //! Create a migration file whose `up` function runs the dumped DDL and whose `down`
 //! function drops everything it created:
@@ -55,7 +55,7 @@
 //! scylla_rs_migrate::define_migrations![v202412100000_initial_schema];
 //! ```
 //!
-//! ## Step 3 — Run `baseline`
+//! ## Step 3: Run `baseline`
 //!
 //! `baseline` reads the migration files from disk, computes their checksums, and records
 //! them as `APPLIED` in the metadata table **without executing their `up` functions**.
@@ -78,5 +78,5 @@
 //! on top of it.
 //!
 //! Because the initial migration's `up` was never actually executed against the live
-//! database, keep it accurate — if the schema drifts from what `up` describes, the `down`
+//! database, keep it accurate. If the schema drifts from what `up` describes, the `down`
 //! function will not clean up correctly if rollback is ever needed.

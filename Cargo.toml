@@ -110,3 +110,8 @@ uuid = { version = "1", features = ["v4"] }
 rstest = "0.29"
 testcontainers = "0.29"
 testcontainers-modules = { version = "0.16", features = ["scylladb"] }
+tempfile = "3"
+
+[[test]]
+name = "cli"
+required-features = ["cli"]

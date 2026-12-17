@@ -4,7 +4,7 @@
 //! [`MigrationError`][crate::MigrationError]. This page describes every variant: what
 //! triggers it and how to respond.
 //!
-//! No variant is recoverable within a single `migrate` call — all are fatal to the
+//! No variant is recoverable within a single `migrate` call; all are fatal to the
 //! migration run. The calling application should decide whether to retry or abort startup.
 //!
 //! ## `MetadataSchemaVersionTooNew { stored, supported }`
@@ -66,7 +66,7 @@
 //!
 //! **Response:** This requires manual intervention:
 //!
-//! 1. Inspect the database and determine what `up` did before it failed — which tables,
+//! 1. Inspect the database and determine what `up` did before it failed: which tables,
 //!    columns, or rows were created or modified.
 //! 2. Manually undo those changes to restore the database to its pre-migration state.
 //! 3. Delete the `FAILED` row from the metadata table:
@@ -93,7 +93,7 @@
 //! **Response:** Identify the migration that was removed or renamed.
 //!
 //! - **Renamed:** add the original name back (or update the stored tag in the database to
-//!   match the new name). Migration tags are identifiers, not display strings — changing
+//!   match the new name). Migration tags are identifiers, not display strings; changing
 //!   the filename is a rename.
 //! - **Deleted:** if the migration has been applied to production databases, it cannot
 //!   simply be removed. Write a new migration that undoes the original one, or manually
@@ -107,7 +107,7 @@
 //! **Cause:** A new migration file was added with a timestamp or name that falls before an
 //! already-applied migration. For example, adding `v202411201000_backfill` after
 //! `v202411201530_create_users` has already been applied. Because migrations run in
-//! lexicographic tag order, this new file would execute before the existing one — inserting
+//! lexicographic tag order, this new file would execute before the existing one, inserting
 //! it into the middle of an already-committed sequence.
 //!
 //! **Response:** Do not reorder the existing sequence. Instead, add the new migration with
@@ -146,7 +146,7 @@
 //! tables being in an unexpected state.
 //!
 //! If you are calling `session.prepare()` directly inside your own `up`/`down` functions,
-//! note that DDL statements (`CREATE TABLE`, `ALTER TABLE`, etc.) should not be prepared —
+//! note that DDL statements (`CREATE TABLE`, `ALTER TABLE`, etc.) should not be prepared;
 //! use `session.query_unpaged()` or [`execute_statements`][crate::execute_statements]
 //! instead.
 //!
@@ -214,7 +214,7 @@
 //!
 //! **Cause:** Only ASCII letters, digits, and underscores are allowed in the metadata
 //! keyspace name. The restriction exists because the name is interpolated directly into CQL
-//! format strings — anything else would be a CQL injection risk.
+//! format strings; anything else would be a CQL injection risk.
 //!
 //! **Response:** Use only `[a-zA-Z0-9_]` characters. The default
 //! [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] (`scylla_rs_migrate`) always passes

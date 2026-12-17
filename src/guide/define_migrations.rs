@@ -41,8 +41,8 @@
 //! and discovers all `.rs` files, excluding `mod.rs`, `lib.rs`, and `main.rs`. Files are
 //! processed in alphabetical order.
 //!
-//! No registration step is needed: drop a file in the directory and it will be included
-//! on the next **clean** build. For incremental builds an extra step is required — see
+//! No registration step is needed: drop a file in the directory, and it will be included
+//! on the next **clean** build. For incremental builds an extra step is required; see
 //! [`guide::incremental_builds`][super::incremental_builds].
 //!
 //! If the directory cannot be read, the macro silently generates an empty `migrate_all`

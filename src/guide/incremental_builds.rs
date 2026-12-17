@@ -14,7 +14,7 @@
 //!
 //! That text never changes when you add a new `.rs` file to the directory. Cargo reuses the
 //! stale cached expansion and the new migration is silently absent from the binary. The
-//! migration run prints "all migrations complete" with no error — the new migration simply
+//! migration run prints "all migrations complete" with no error; the new migration simply
 //! does not exist as far as the binary is concerned.
 //!
 //! **This does not affect CI or clean builds.** `cargo clean`, any build on a fresh

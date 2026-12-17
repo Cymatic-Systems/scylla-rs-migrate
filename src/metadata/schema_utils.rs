@@ -99,7 +99,7 @@ pub struct AggregateEntry {
 /// Returns `true` if `keyspace` contains at least one base table.
 ///
 /// Used to detect whether a keyspace was previously migrated under a different metadata
-/// keyspace — a configuration mistake that would cause `run_migration` to replay already-
+/// keyspace, a configuration mistake that would cause `run_migration` to replay already-
 /// applied migrations and potentially corrupt the schema via their `down` functions.
 ///
 /// # Errors
@@ -261,15 +261,6 @@ async fn query_table_options(
     session: &Session,
     keyspace: &str,
 ) -> Result<BTreeMap<String, TableOptions>, MigrationError> {
-    let prepared = session
-        .prepare(
-            "SELECT table_name, bloom_filter_fp_chance, caching, compaction, compression, \
-             default_time_to_live, gc_grace_seconds, speculative_retry \
-             FROM system_schema.tables WHERE keyspace_name = ?",
-        )
-        .await?;
-    let result = session.execute(&prepared, (keyspace,)).await?;
-    let mut options: BTreeMap<String, TableOptions> = BTreeMap::new();
     type Row = (
         String,
         f64,
@@ -280,6 +271,17 @@ async fn query_table_options(
         i32,
         String,
     );
+
+    let prepared = session
+        .prepare(
+            "SELECT table_name, bloom_filter_fp_chance, caching, compaction, compression, \
+             default_time_to_live, gc_grace_seconds, speculative_retry \
+             FROM system_schema.tables WHERE keyspace_name = ?",
+        )
+        .await?;
+    let result = session.execute(&prepared, (keyspace,)).await?;
+    let mut options: BTreeMap<String, TableOptions> = BTreeMap::new();
+
     for row in result.into_rows_result()?.rows::<Row>()? {
         let (table_name, bloom_filter_fp_chance, caching, compaction, compression,
             default_time_to_live, gc_grace_seconds, speculative_retry) =

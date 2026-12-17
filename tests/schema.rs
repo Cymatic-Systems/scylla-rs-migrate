@@ -1,6 +1,6 @@
 mod helpers;
 
-use helpers::{prepared_session_for, bare_session_for, fresh_keyspace, Backend};
+use helpers::{bare_session_for, fresh_keyspace, prepared_session_for, Backend};
 use rstest::rstest;
 use scylla::statement::batch::Batch;
 use scylla_rs_migrate::{metadata, MigrationError, METADATA_KEYSPACE};
@@ -224,4 +224,30 @@ async fn schema_detects_materialized_view(
         .await
         .expect("post-change schema UUID failed");
     assert_ne!(initial, after, "schema UUID should change after adding a materialized view");
+}
+
+#[rstest]
+#[tokio::test]
+async fn check_schema_consistency_returns_invalid_data_when_metadata_row_deleted_expect_error(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    session
+        .query_unpaged(
+            format!("DELETE FROM {METADATA_KEYSPACE}.migrations_metadata WHERE ks = '{ks}'"),
+            &[],
+        )
+        .await
+        .expect("delete failed");
+
+    // When
+    let result = metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::InvalidMigrationData)),
+        "expected InvalidMigrationData when metadata row is missing, got {:?}",
+        result
+    );
 }

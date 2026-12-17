@@ -3,7 +3,7 @@ mod fixture_migrations_empty;
 mod fixture_migrations_many;
 mod helpers;
 
-use helpers::{prepared_session_for, Backend};
+use helpers::{bare_session_for, fresh_keyspace, prepared_session_for, Backend};
 use rstest::rstest;
 use scylla_rs_migrate::{
     check_missing_migrations, execute_statements, metadata, migrate, migrate_partial, rollback,
@@ -129,7 +129,7 @@ async fn migrate_second_phase_skips_already_applied_expect_ok(
 
     let (session, ks) = prepared_session_for(backend).await;
 
-    // Phase 1: first deploy — only v001 exists
+    // Phase 1: first deploy, only v001 exists
     migrate(&session, &ks, 30, METADATA_KEYSPACE, phase1)
         .await
         .expect("phase 1 failed");
@@ -141,7 +141,7 @@ async fn migrate_second_phase_skips_already_applied_expect_ok(
     assert!(after_phase1.contains("v001_foo"), "v001 should be recorded after phase 1");
     assert!(!after_phase1.contains("v002_bar"), "v002 should not exist yet after phase 1");
 
-    // Phase 2: second deploy — v001 already applied, v002 is new
+    // Phase 2: second deploy, v001 already applied, v002 is new
     migrate(&session, &ks, 30, METADATA_KEYSPACE, phase2)
         .await
         .expect("phase 2 failed");
@@ -421,7 +421,7 @@ async fn migrate_many_second_run_is_noop_expect_ok(
         .await
         .expect("first run failed");
 
-    // When: run again — everything should be skipped
+    // When: run again, everything should be skipped
     migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
         .await
         .expect("second run failed");
@@ -431,4 +431,206 @@ async fn migrate_many_second_run_is_noop_expect_ok(
         .await
         .expect("failed to fetch executed migrations");
     assert_eq!(done.len(), 3, "repeated migrate must not duplicate records");
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_errors_with_invalid_metadata_keyspace_expect_invalid_keyspace(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let session = bare_session_for(backend).await;
+    let ks = fresh_keyspace();
+
+    // When
+    let result = migrate(&session, &ks, 30, "invalid-keyspace!", fixture_migrations::migrate_all).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::InvalidMetadataKeyspace(_))),
+        "expected InvalidMetadataKeyspace, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_errors_when_keyspace_has_tables_without_migrations_expect_potentially_unmanaged(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let session = bare_session_for(backend).await;
+    let ks = fresh_keyspace();
+    session
+        .query_unpaged(
+            format!("CREATE KEYSPACE IF NOT EXISTS {ks} WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 1}}"),
+            &[],
+        )
+        .await
+        .expect("keyspace creation failed");
+    session
+        .query_unpaged(format!("CREATE TABLE {ks}.preexisting (id uuid PRIMARY KEY)"), &[])
+        .await
+        .expect("table creation failed");
+
+    // When
+    let result = migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations::migrate_all).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::PotentiallyUnmanagedKeyspace { .. })),
+        "expected PotentiallyUnmanagedKeyspace, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_partial_errors_when_keyspace_has_tables_without_migrations_expect_potentially_unmanaged(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let session = bare_session_for(backend).await;
+    let ks = fresh_keyspace();
+    session
+        .query_unpaged(
+            format!("CREATE KEYSPACE IF NOT EXISTS {ks} WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 1}}"),
+            &[],
+        )
+        .await
+        .expect("keyspace creation failed");
+    session
+        .query_unpaged(format!("CREATE TABLE {ks}.preexisting (id uuid PRIMARY KEY)"), &[])
+        .await
+        .expect("table creation failed");
+
+    // When
+    let result = migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_up).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::PotentiallyUnmanagedKeyspace { .. })),
+        "expected PotentiallyUnmanagedKeyspace, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_partial_errors_when_lock_held_expect_lock_not_acquired(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 30)
+        .await
+        .expect("failed to acquire lock")
+        .expect("lock should not already be held");
+
+    // When
+    let result = migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_up).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::LockNotAcquired)),
+        "expected LockNotAcquired, got {:?}",
+        result
+    );
+    metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, lock)
+        .await
+        .expect("failed to release lock");
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_partial_releases_lock_on_failure_expect_error(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    async fn always_fails(
+        _session: &Session,
+        _keyspace: &str,
+        _metadata_keyspace: &str,
+        _count: usize,
+    ) -> Result<(), MigrationError> {
+        Err(MigrationError::SchemaMismatch)
+    }
+
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    let result = migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 1, always_fails).await;
+    assert!(result.is_err(), "expected migrate_partial to return an error");
+
+    // When
+    migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 100, fixture_migrations_many::migrate_up)
+        .await
+        .expect("second migrate_partial failed, lock may not have been released");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 3, "all migrations should be applied after lock release");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_errors_when_lock_held_expect_lock_not_acquired(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("setup migrate failed");
+    let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 30)
+        .await
+        .expect("failed to acquire lock")
+        .expect("lock should not already be held");
+
+    // When
+    let result = rollback(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_down).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::LockNotAcquired)),
+        "expected LockNotAcquired, got {:?}",
+        result
+    );
+    metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, lock)
+        .await
+        .expect("failed to release lock");
+}
+
+#[rstest]
+#[tokio::test]
+async fn rollback_releases_lock_on_failure_expect_error(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    async fn always_fails(
+        _session: &Session,
+        _keyspace: &str,
+        _metadata_keyspace: &str,
+        _count: usize,
+    ) -> Result<(), MigrationError> {
+        Err(MigrationError::SchemaMismatch)
+    }
+
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("setup migrate failed");
+    let result = rollback(&session, &ks, 30, METADATA_KEYSPACE, 1, always_fails).await;
+    assert!(result.is_err(), "expected rollback to return an error");
+
+    // When
+    rollback(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_down)
+        .await
+        .expect("second rollback failed, lock may not have been released");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 2, "one migration should be rolled back after lock release");
 }

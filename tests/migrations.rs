@@ -2,7 +2,7 @@ mod helpers;
 
 use helpers::{bare_session_for, prepared_session_for, Backend};
 use rstest::rstest;
-use scylla_rs_migrate::{check_missing_migrations, metadata, rollback_migration, run_migration, MigrationError, Session, METADATA_KEYSPACE};
+use scylla_rs_migrate::{baseline_migration, check_missing_migrations, compute_checksum, metadata, revalidate_migration, rollback_migration, run_migration, MigrationError, Session, METADATA_KEYSPACE};
 
 async fn up_a(session: &Session) -> Result<(), MigrationError> {
     scylla_rs_migrate::execute_statements(
@@ -342,6 +342,144 @@ async fn rollback_migration_error_propagates_expect_err(
         .await
         .expect("failed to fetch executed migrations");
     assert!(done.contains("mig_a"), "record should remain when rollback fails");
+}
+
+#[rstest]
+#[tokio::test]
+async fn revalidate_migration_updates_stored_checksum_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_v1")
+        .await
+        .expect("initial migration failed");
+
+    // When
+    revalidate_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", "source_v2")
+        .await
+        .expect("revalidate failed");
+
+    // Then
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_v2")
+        .await
+        .expect("migration with updated checksum should not error");
+}
+
+#[rstest]
+#[tokio::test]
+async fn revalidate_migration_errors_when_migration_not_found_expect_not_found(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+
+    // When
+    let result = revalidate_migration(&session, &ks, METADATA_KEYSPACE, "nonexistent", "source").await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::MigrationNotFound(_))),
+        "expected MigrationNotFound, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn baseline_migration_records_migration_without_running_up_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+
+    // When
+    baseline_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", "source_mig_a")
+        .await
+        .expect("baseline failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(done.contains("mig_a"), "migration should be recorded after baseline");
+    let table_row = session
+        .query_unpaged(
+            format!("SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'test_table_a'"),
+            &[],
+        )
+        .await
+        .expect("query failed")
+        .into_rows_result()
+        .expect("rows result failed")
+        .maybe_first_row::<(String,)>()
+        .expect("failed to get row");
+    assert!(table_row.is_none(), "up should not have been called, test_table_a should not exist");
+}
+
+#[rstest]
+#[tokio::test]
+async fn baseline_migration_skips_if_already_applied_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_mig_a")
+        .await
+        .expect("migration failed");
+
+    // When
+    let result = baseline_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", "source_mig_a").await;
+
+    // Then
+    assert!(result.is_ok(), "baseline should return Ok when migration already applied");
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 1, "migration should not be duplicated");
+}
+
+#[rstest]
+#[tokio::test]
+async fn baseline_migration_errors_if_previously_failed_expect_error(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    let _ = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", up_fail, down_fail, "source_mig_fail").await;
+
+    // When
+    let result = baseline_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", "source_mig_fail").await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::PreviouslyFailedMigration(_))),
+        "expected PreviouslyFailedMigration, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn update_migration_checksum_overwrites_stored_checksum_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_v1")
+        .await
+        .expect("migration failed");
+
+    // When
+    let new_checksum = compute_checksum("source_v2");
+    metadata::common::update_migration_checksum(&session, &ks, METADATA_KEYSPACE, "mig_a", &new_checksum)
+        .await
+        .expect("update_migration_checksum failed");
+
+    // Then
+    run_migration(&session, &ks, METADATA_KEYSPACE, "mig_a", up_a, down_a, "source_v2")
+        .await
+        .expect("migration with updated checksum should not produce ChecksumMismatch");
 }
 
 #[rstest]

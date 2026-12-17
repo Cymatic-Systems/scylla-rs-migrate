@@ -1,7 +1,7 @@
 //! Schema migration library for ScyllaDB and Apache Cassandra using Rust migration scripts.
 //!
 //! Each migration is an async Rust function, giving you the full language for data
-//! backfills, conditional logic, and multi-step transformations — not just DDL strings.
+//! backfills, conditional logic, and multi-step transformations, not just DDL strings.
 //! The library handles distributed coordination (CAS lock), schema drift detection
 //! (hash verification), source integrity (checksums), and automatic rollback on failure.
 //!

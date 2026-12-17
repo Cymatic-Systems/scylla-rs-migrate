@@ -37,8 +37,8 @@
 //! ```
 //!
 //! [`execute_statements`][crate::execute_statements] splits the string on `;` and runs
-//! each statement in order. For more complex migrations — data backfills, conditional
-//! logic, multi-step transforms — use the full Rust async context:
+//! each statement in order. For more complex migrations (data backfills, conditional
+//! logic, multi-step transforms) use the full Rust async context:
 //!
 //! ```rust,ignore
 //! pub async fn up(session: &Session) -> Result<(), MigrationError> {
@@ -132,7 +132,7 @@
 //! ## 5. Pre-deploy check (optional)
 //!
 //! The generated `migrations` module also exposes `pending_migrations`, which returns the
-//! list of compiled-in migration tags not yet recorded in the database — without running
+//! list of compiled-in migration tags not yet recorded in the database, without running
 //! anything:
 //!
 //! ```rust,ignore

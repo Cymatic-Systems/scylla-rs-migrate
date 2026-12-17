@@ -10,12 +10,12 @@ use syn::{parse_macro_input, LitStr, Token};
 ///
 /// Two modes:
 ///
-/// **Explicit list** — place in `migrations/mod.rs`, managed by `scylla-rs-migrate add`:
+/// **Explicit list:** place in `migrations/mod.rs`, managed by `scylla-rs-migrate add`:
 /// ```ignore
 /// scylla_rs_migrate::define_migrations![v202411201530_create_users, v202411201531_add_email];
 /// ```
 ///
-/// **Discovery** — scans a directory at compile time (requires `build.rs` for incremental builds):
+/// **Discovery:** scans a directory at compile time (requires `build.rs` for incremental builds):
 /// ```ignore
 /// scylla_rs_migrate::define_migrations!("src/migrations");
 /// ```
@@ -120,7 +120,7 @@ fn generate_code_discovery(entries: &[(String, String)]) -> TokenStream {
 }
 
 fn generate_code_explicit(module_names: &[String]) -> TokenStream {
-    // Convert module names to (stem, module_name) pairs — for explicit mode they are equal.
+    // Convert module names to (stem, module_name) pairs; for explicit mode they are equal.
     let entries: Vec<(String, String)> = module_names.iter().map(|n| (n.clone(), n.clone())).collect();
 
     let mut code = String::new();

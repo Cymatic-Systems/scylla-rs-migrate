@@ -4,19 +4,19 @@
 //!
 //! ## Keep migrations self-contained
 //!
-//! A migration file must not call functions or use types from your application code — only
+//! A migration file must not call functions or use types from your application code; only
 //! the standard library, the Scylla driver, and `scylla_rs_migrate` itself.
 //!
 //! **Why this matters:** migrations are permanent, append-only records. If a migration calls
 //! an application helper, that helper will inevitably be refactored, renamed, or deleted.
-//! When the binary is rebuilt, the migration's compiled behavior silently changes — or
+//! When the binary is rebuilt, the migration's compiled behavior silently changes, or
 //! worse, it no longer compiles. Because the checksum only covers the source of the migration
 //! file itself, changes to any code it calls are invisible to the integrity check.
 //!
 //! This is especially important for data backfills that use domain logic:
 //!
 //! ```rust,ignore
-//! // BAD: calls application code — behavior changes silently if hash_password is updated
+//! // BAD: calls application code (behavior changes silently if hash_password is updated)
 //! use crate::auth::hash_password;
 //!
 //! pub async fn up(session: &Session) -> Result<(), MigrationError> {
@@ -66,19 +66,19 @@
 //! execute_statements(
 //!     session,
 //!     "CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY);
-//!      ALTER TABLE users ADD email text",  // ALTER is not idempotent — wrap in up/down carefully
+//!      ALTER TABLE users ADD email text",  // ALTER is not idempotent; wrap in up/down carefully
 //! )
 //! .await
 //! ```
 //!
-//! Note that `ALTER TABLE ... ADD COLUMN` is not idempotent — adding a column that already
+//! Note that `ALTER TABLE ... ADD COLUMN` is not idempotent; adding a column that already
 //! exists is an error. For `ALTER` statements, rely on `down` cleaning up and retry safety
 //! rather than trying to make `up` idempotent.
 //!
 //! ## Never edit an applied migration
 //!
-//! Once a migration has been applied to any database — including a local development
-//! environment — treat the file as immutable. The stored checksum will not match and every
+//! Once a migration has been applied to any database (including a local development
+//! environment), treat the file as immutable. The stored checksum will not match and every
 //! subsequent `migrate` call will return
 //! [`MigrationError::ChecksumMismatch`][crate::MigrationError::ChecksumMismatch].
 //!

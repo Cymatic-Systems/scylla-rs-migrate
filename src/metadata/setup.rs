@@ -80,7 +80,7 @@ async fn apply_metadata_schema_step(
     version: i32,
 ) -> Result<(), MigrationError> {
     match version {
-        1 => Ok(()), // Initial schema — CREATE TABLE IF NOT EXISTS handles everything.
+        1 => Ok(()), // Initial schema: CREATE TABLE IF NOT EXISTS handles everything.
         _ => Ok(()),
     }
 }

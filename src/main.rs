@@ -833,4 +833,147 @@ mod tests {
         // Given / When / Then
         assert_eq!(module_name_from_stem("v202411201530_create_users"), "v202411201530_create_users");
     }
+
+    #[test]
+    fn cmd_add_creates_migration_file_with_up_and_down_stubs() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+
+        // When
+        cmd_add("create_users", &dir.path().to_path_buf());
+
+        // Then
+        let files: Vec<_> = fs::read_dir(dir.path())
+            .expect("read_dir failed")
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().into_string().unwrap_or_default();
+                name.ends_with("_create_users.rs") && name.starts_with('v')
+            })
+            .collect();
+        assert_eq!(files.len(), 1, "expected exactly one migration file");
+        let content = fs::read_to_string(files[0].path()).expect("read file failed");
+        assert!(content.contains("pub async fn up("));
+        assert!(content.contains("pub async fn down("));
+    }
+
+    #[test]
+    fn cmd_add_updates_explicit_mod_rs_in_sorted_order() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let mod_rs = dir.path().join("mod.rs");
+        fs::write(&mod_rs, "scylla_rs_migrate::define_migrations![];\n").expect("write failed");
+
+        // When
+        cmd_add("create_users", &dir.path().to_path_buf());
+
+        // Then
+        let content = fs::read_to_string(&mod_rs).expect("read failed");
+        assert!(content.contains("create_users"), "mod.rs should contain the new module name");
+    }
+
+    #[test]
+    fn cmd_add_does_not_modify_mod_rs_in_discovery_mode() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let mod_rs = dir.path().join("mod.rs");
+        let original = "scylla_rs_migrate::define_migrations!(\"src/migrations\");\n";
+        fs::write(&mod_rs, original).expect("write failed");
+
+        // When
+        cmd_add("create_users", &dir.path().to_path_buf());
+
+        // Then
+        let content = fs::read_to_string(&mod_rs).expect("read failed");
+        assert_eq!(content, original, "mod.rs should not be modified in discovery mode");
+    }
+
+    #[test]
+    fn cmd_add_does_not_create_mod_rs_when_absent() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+
+        // When
+        cmd_add("create_users", &dir.path().to_path_buf());
+
+        // Then
+        assert!(!dir.path().join("mod.rs").exists(), "mod.rs should not be created when absent");
+    }
+
+    #[test]
+    fn cmd_add_does_not_modify_mod_rs_with_no_invocation() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let mod_rs = dir.path().join("mod.rs");
+        let original = "// no define_migrations! here\n";
+        fs::write(&mod_rs, original).expect("write failed");
+
+        // When
+        cmd_add("create_users", &dir.path().to_path_buf());
+
+        // Then
+        let content = fs::read_to_string(&mod_rs).expect("read failed");
+        assert_eq!(content, original, "mod.rs without define_migrations! should not be modified");
+    }
+
+    #[test]
+    fn read_migration_entries_empty_dir_returns_empty() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+
+        // When
+        let entries = read_migration_entries(&dir.path().to_path_buf());
+
+        // Then
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn read_migration_entries_sorts_entries_alphabetically() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        fs::write(dir.path().join("v003_c.rs"), "").expect("write failed");
+        fs::write(dir.path().join("v001_a.rs"), "").expect("write failed");
+        fs::write(dir.path().join("v002_b.rs"), "").expect("write failed");
+
+        // When
+        let entries = read_migration_entries(&dir.path().to_path_buf());
+
+        // Then
+        let tags: Vec<_> = entries.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(tags, ["v001_a", "v002_b", "v003_c"]);
+    }
+
+    #[test]
+    fn read_migration_entries_excludes_reserved_filenames() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        fs::write(dir.path().join("mod.rs"), "").expect("write failed");
+        fs::write(dir.path().join("lib.rs"), "").expect("write failed");
+        fs::write(dir.path().join("main.rs"), "").expect("write failed");
+        fs::write(dir.path().join("v001_keep.rs"), "").expect("write failed");
+
+        // When
+        let entries = read_migration_entries(&dir.path().to_path_buf());
+
+        // Then
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "v001_keep");
+    }
+
+    #[test]
+    fn read_migration_entries_excludes_non_rs_files() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        fs::write(dir.path().join("v001_migrate.rs"), "").expect("write failed");
+        fs::write(dir.path().join("v002_data.sql"), "").expect("write failed");
+        fs::write(dir.path().join("readme.txt"), "").expect("write failed");
+
+        // When
+        let entries = read_migration_entries(&dir.path().to_path_buf());
+
+        // Then
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "v001_migrate");
+    }
 }

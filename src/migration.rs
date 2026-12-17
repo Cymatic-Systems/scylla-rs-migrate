@@ -179,7 +179,7 @@ pub fn compute_checksum(source: &str) -> String {
 
 /// Runs the `down` function for `tag` and removes its record from the metadata table.
 ///
-/// Does not acquire the distributed lock — call this only from within a [`rollback`] context
+/// Does not acquire the distributed lock; call this only from within a [`rollback`] context
 /// or from the generated `migrate_down` function (which is called by [`rollback`]).
 ///
 /// # Errors
@@ -368,7 +368,7 @@ pub async fn baseline_migration(
 /// Returns the subset of `known_tags` that have not yet been recorded in the database.
 ///
 /// Tags are returned in the same order they appear in `known_tags`. Tags recorded with
-/// `status = 'FAILED'` are considered recorded (not pending) — they require manual
+/// `status = 'FAILED'` are considered recorded (not pending); they require manual
 /// intervention and will not be run by [`run_migration`].
 ///
 /// Intended for CI/CD pre-deploy checks: call the generated `pending_migrations` function
