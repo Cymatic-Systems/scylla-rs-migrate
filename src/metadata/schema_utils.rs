@@ -165,35 +165,11 @@ pub async fn query_schema_data(session: &Session, keyspace: &str) -> Result<Dete
 /// Lists the differences between two serialized schema snapshots, as human-readable
 /// entries such as `added tables.users.columns.email`.
 ///
-/// Objects are compared key by key; any other value (including arrays such as UDT fields)
-/// is compared as a whole. Returns a single entry if either snapshot is not valid JSON.
+/// Returns a single entry if either snapshot is not valid JSON.
 pub(crate) fn diff_snapshots(stored: &str, current: &str) -> Vec<String> {
     match (serde_json::from_str::<Value>(stored), serde_json::from_str::<Value>(current)) {
-        (Ok(stored), Ok(current)) => {
-            let mut differences = Vec::new();
-            diff_values("", &stored, &current, &mut differences);
-            differences
-        }
+        (Ok(stored), Ok(current)) => crate::helpers::json_diff::diff(&stored, &current),
         _ => vec!["stored snapshot could not be read".to_owned()],
-    }
-}
-
-fn diff_values(path: &str, stored: &Value, current: &Value, out: &mut Vec<String>) {
-    match (stored, current) {
-        (Value::Object(old), Value::Object(new)) => {
-            let child = |key: &str| if path.is_empty() { key.to_owned() } else { format!("{path}.{key}") };
-            for (key, old_value) in old {
-                match new.get(key) {
-                    Some(new_value) => diff_values(&child(key), old_value, new_value, out),
-                    None => out.push(format!("removed {}", child(key))),
-                }
-            }
-            for key in new.keys().filter(|key| !old.contains_key(*key)) {
-                out.push(format!("added {}", child(key)));
-            }
-        }
-        (old, new) if old != new => out.push(format!("changed {path}")),
-        _ => {}
     }
 }
 

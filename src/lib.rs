@@ -49,8 +49,8 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod cql;
 pub mod guide;
+mod helpers;
 pub mod metadata;
 pub mod migration;
 pub mod scylla_session_wrapper;
