@@ -77,3 +77,6 @@
 //! invalidates the cached expansion when the directory changes. This API is behind the
 //! `track_path` nightly feature gate and is unavailable on stable Rust.
 //! Until it stabilises, one of the workarounds above is necessary for discovery mode.
+
+// The `build.rs` example needs its `fn main`.
+#![allow(clippy::needless_doctest_main)]
