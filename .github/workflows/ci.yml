@@ -28,10 +28,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94
+      - uses: dtolnay/rust-toolchain@1.85
       - uses: Swatinem/rust-cache@v2
+      - name: Resolve dependencies compatible with the minimum Rust version
+        run: cargo +1.85 generate-lockfile
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+      - name: Use the oldest supported scylla
+        run: cargo +1.85 update -p scylla --precise 1.0.0
       - name: Check minimum supported Rust version
-        run: cargo check --workspace --all-features
+        run: cargo +1.85 check --workspace --all-features
 
   test:
     runs-on: ubuntu-latest

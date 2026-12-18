@@ -70,9 +70,9 @@ verbose_bit_mask = "warn"
 
 [package]
 name = "scylla-rs-migrate"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
-rust-version = "1.94"
+rust-version = "1.85"
 description = "Schema migration library for ScyllaDB and Apache Cassandra using Rust migration scripts"
 license = "MIT OR Apache-2.0"
 keywords = ["scylladb", "cassandra", "migration", "cql", "database"]
@@ -96,7 +96,7 @@ cli = ["dep:clap", "dep:chrono", "dep:tokio", "dep:syn", "scylla/chrono-04"]
 
 [dependencies]
 scylla = "1"
-sha2 = "0.11"
+sha2 = ">=0.10, <0.12"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
