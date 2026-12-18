@@ -7,7 +7,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! scylla-rs-migrate = "0.1"
+//! scylla-rs-migrate = "0.2"
 //! ```
 //!
 //! ## 2. Write a migration
@@ -169,7 +169,7 @@
 //! path = "src/bin/migrate.rs"
 //!
 //! [dependencies]
-//! scylla-rs-migrate = { version = "0.1", features = ["cli"] }
+//! scylla-rs-migrate = { version = "0.2", features = ["cli"] }
 //! tokio = { version = "1", features = ["full"] }
 //! ```
 //!

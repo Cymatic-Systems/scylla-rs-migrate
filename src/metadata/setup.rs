@@ -42,9 +42,9 @@ pub async fn execute(
     create_migrations_table(session, metadata_keyspace).await?;
     create_migrations_metadata_table(session, metadata_keyspace).await?;
     create_library_version_table(session, metadata_keyspace).await?;
+    upgrade_metadata_schema(session, metadata_keyspace).await?;
 
     seed_keyspace_metadata(session, keyspace, metadata_keyspace).await?;
-    upgrade_metadata_schema(session, metadata_keyspace).await?;
 
     Ok(())
 }

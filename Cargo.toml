@@ -70,7 +70,7 @@ verbose_bit_mask = "warn"
 
 [package]
 name = "scylla-rs-migrate"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.94"
 description = "Schema migration library for ScyllaDB and Apache Cassandra using Rust migration scripts"
@@ -102,7 +102,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 log = "0.4"
-scylla-rs-migrate-macros = { path = "crates/scylla-rs-migrate-macros", version = "0.1.0" }
+scylla-rs-migrate-macros = { path = "crates/scylla-rs-migrate-macros", version = "0.2.0" }
 clap = { version = "4", features = ["derive", "env"], optional = true }
 chrono = { version = "0.4", optional = true }
 tokio = { version = ">=1.41", features = ["full"], optional = true }

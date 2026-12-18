@@ -10,7 +10,7 @@ The Metadata used by this library is stored in a dedicated keyspace, so it never
 
 ```toml
 [dependencies]
-scylla-rs-migrate = "0.1"
+scylla-rs-migrate = "0.2"
 ```
 
 ## Quick start
@@ -153,7 +153,7 @@ By adding a dedicated `migrate` binary to your project, you can invoke the libra
 ```toml
 # Cargo.toml
 [dependencies]
-scylla-rs-migrate = { version = "0.1", features = ["cli"] }
+scylla-rs-migrate = { version = "0.2", features = ["cli"] }
 tokio = { version = "1", features = ["full"] }
 # Allows 'clap' pass along the params directly to the library
 clap = { version = "4", features = ["derive"] }
