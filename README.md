@@ -20,7 +20,7 @@ scylla-rs-migrate = "0.1"
 Each migration is a `.rs` file which must include an `up` and `down` async function in it. The order of execution from multiple migrations is determined by the filename prefix.
 
 ```rust
-// src/migrations/v202411201530_create_users.rs
+// src/migrations/v20241120153000_create_users.rs
 use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 
 pub async fn up(session: &Session) -> Result<(), MigrationError> {
@@ -48,8 +48,8 @@ However, if you are not using it, then you always need to manually include a new
 ```rust
 // src/migrations/mod.rs
 scylla_rs_migrate::define_migrations![
-    v202411201530_create_users,
-    v202411201531_add_email,
+    v20241120153000_create_users,
+    v20241120153100_add_email,
 ];
 ```
 
@@ -105,6 +105,7 @@ async fn start() -> anyhow::Result<()> {
 The `migrate` function call handles everything: metadata table setup, distributed lock acquisition, schema consistency check, running pending migrations in order, rollback on failure, and lock release.
 
 By default, this library uses the keyspace "scylla_rs_migrate" for storing the metadata used by migrations. You can customize it by changing the argument `METADATA_KEYSPACE` from the example above, this is useful to isolate the metadata for a given project on a shared cluster. See the safety docs for caveats.
+Note: The namespace `my_keyspace` in the example above is **not** created by the library, it must exist before calling `migrate`. Only the metadata keyspace is created automatically, it uses the same replication as your keyspace.
 
 ## CLI
 
@@ -118,7 +119,7 @@ cargo install scylla-rs-migrate --features cli
 
 ```bash
 scylla-rs-migrate add create_users
-# → src/migrations/v202411201530_create_users.rs
+# → src/migrations/v20241120153000_create_users.rs
 ```
 
 Optionally using a custom output directory:

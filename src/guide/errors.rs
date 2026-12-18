@@ -20,12 +20,14 @@
 //! version `stored`. Downgrading the library after a metadata schema upgrade is not
 //! supported.
 //!
-//! ## `LockNotAcquired`
+//! ## `LockNotAcquired { keyspace, holder }`
 //!
-//! Another application instance holds the distributed migration lock.
+//! Another application instance holds the distributed migration lock. `holder` describes
+//! it (`host:pid` and how long ago it took the lock) when that is known.
 //!
 //! **Cause:** Two instances called [`migrate`][crate::migrate] at the same time (e.g. a
-//! rolling deploy) and this instance lost the CAS race.
+//! rolling deploy) and this instance lost the CAS race, or a crashed instance's lock has
+//! not reached its TTL yet.
 //!
 //! **Response:** Wait and retry, or assume the other instance will complete the run and
 //! proceed without migrating. See [`guide::safety`][super::safety] for a retry example.
@@ -50,29 +52,30 @@
 //!
 //! ## `InvalidEnvironmentVariable { name, value }`
 //!
-//! [`cli::dispatch`][crate::cli::dispatch] found an unusable value in `SCYLLA_MIGRATE_LIMIT`
-//! or `SCYLLA_ROLLBACK_COUNT`: either not a non-negative integer, or both variables set at
-//! once.
+//! [`cli::dispatch`][crate::cli::dispatch] found an unusable value in one of the
+//! environment variables it reads, such as a count that is not a non-negative integer, or
+//! a combination of variables that cannot be used together.
 //!
-//! ## `SchemaMismatch`
+//! ## `SchemaMismatch { keyspace, differences }`
 //!
-//! The live keyspace schema differs from the hash stored after the last migration run.
+//! The structure of the keyspace differs from the one recorded by the last migration run.
+//! `differences` lists what changed, such as `added tables.users.columns.email`.
 //!
 //! **Cause:** Schema was changed outside the migration system (manual DDL, another tool)
 //! since the last run. Can also occur if a previous run was killed after DDL executed but
-//! before the hash was updated.
+//! before the schema was recorded.
 //!
-//! **Response:** Identify the out-of-band change. If it is intentional and correct, reseed
-//! the stored hash by running migrations against a database in the intended state, or
-//! update `scylla_rs_migrate.migrations_metadata` manually. See
-//! [`guide::safety`][super::safety].
+//! **Response:** Revert the out-of-band change, or keep it with
+//! `scylla-rs-migrate accept-schema` (or [`accept_current_schema`][crate::accept_current_schema]).
+//! See [`guide::safety`][super::safety].
 //!
 //! ## `ChecksumMismatch(tag)`
 //!
 //! The source of migration `tag` has changed since it was applied.
 //!
-//! **Cause:** The migration file was edited after the migration ran. The hash embedded in
-//! the current binary does not match the hash stored in the database.
+//! **Cause:** The migration file's code was edited after the migration ran, so the
+//! checksum of the source embedded in the current binary does not match the one stored in
+//! the database.
 //!
 //! **Response:** Determine whether the change was intentional. If cosmetic, use
 //! `scylla-rs-migrate revalidate`. If semantic, write a new migration instead. See
@@ -96,13 +99,21 @@
 //! 3. Delete the `FAILED` row from the metadata table:
 //!    ```cql
 //!    DELETE FROM scylla_rs_migrate.migrations
-//!    WHERE ks = 'my_keyspace' AND name = 'v202411201530_create_users';
+//!    WHERE ks = 'my_keyspace' AND name = 'v20241120153000_create_users';
 //!    ```
 //! 4. Fix the `up` and `down` functions so they are robust against partial execution, then
 //!    re-deploy.
 //!
 //! Write `down` defensively (see [`guide::best_practices`][super::best_practices]) to avoid
 //! this situation: `down` should handle the case where `up` only partially completed.
+//!
+//! ## `RollbackFailed { tag, up_error, down_error }`
+//!
+//! A migration's `up` function failed, and so did the `down` function called to undo it.
+//! The migration is recorded as `FAILED`; later runs return `PreviouslyFailedMigration`.
+//!
+//! **Response:** `up_error` explains the original failure and `down_error` why the
+//! rollback failed. Follow the steps under `PreviouslyFailedMigration`.
 //!
 //! ## `MissingMigration(tag)`
 //!
@@ -129,8 +140,8 @@
 //! A migration that sorts earlier in the sequence was run after one that sorts later.
 //!
 //! **Cause:** A new migration file was added with a timestamp or name that falls before an
-//! already-applied migration. For example, adding `v202411201000_backfill` after
-//! `v202411201530_create_users` has already been applied. Because migrations run in
+//! already-applied migration. For example, adding `v20241120100000_backfill` after
+//! `v20241120153000_create_users` has already been applied. Because migrations run in
 //! lexicographic tag order, this new file would execute before the existing one, inserting
 //! it into the middle of an already-committed sequence.
 //!
@@ -174,36 +185,38 @@
 //! use `session.query_unpaged()` or [`execute_statements`][crate::execute_statements]
 //! instead.
 //!
-//! ## `KeyspaceNotFound`
+//! ## `KeyspaceNotFound(name)`
 //!
-//! The keyspace passed to `migrate` does not appear in `system_schema.keyspaces`.
+//! The application keyspace does not exist.
 //!
-//! **Cause:** This should not normally occur because `migrate` creates the keyspace via
-//! `CREATE KEYSPACE IF NOT EXISTS` during setup. If it does occur, it indicates a
-//! permissions issue or a race with another operation that dropped the keyspace.
+//! **Cause:** The library never creates the application keyspace, so its replication is
+//! always chosen deliberately. Keyspace names are case-sensitive: `MyKeyspace` only refers
+//! to a keyspace created with that exact quoted name.
 //!
-//! ## `InvalidMigrationData`
+//! **Response:** Create the keyspace with the replication your cluster needs, then run
+//! migrations again.
 //!
-//! A metadata table row is missing or malformed.
+//! ## `InvalidMigrationData(reason)`
 //!
-//! **Cause:** The `scylla_rs_migrate.migrations_metadata` row for the keyspace is absent
-//! or a column returned an unexpected type. This can occur if the metadata tables are
-//! modified manually or if two instances race during initial setup.
+//! A metadata table row is missing or malformed, or a migration reported invalid data;
+//! `reason` says which.
 //!
-//! ## `InvalidSchemaUuid`
+//! **Cause:** Usually the metadata tables were modified manually, for example the
+//! `migrations_metadata` row of the keyspace was deleted.
 //!
-//! The schema hash could not be converted to a UUID.
+//! ## `DeserializationError`
 //!
-//! **Cause:** Internal error. The first 16 bytes of a SHA-256 hash are used to construct
-//! a UUID; this conversion should never fail. If you encounter this error, please report
-//! it as a bug.
+//! A row read from `system_schema` or the metadata tables did not have the expected
+//! column types.
+//!
+//! **Cause:** The metadata tables were modified manually, or the database version returns
+//! `system_schema` columns in a shape this library does not support.
 //!
 //! ## `UnableToSerializeSchema`
 //!
-//! The schema data returned from `system_schema` could not be serialised to JSON.
+//! The schema snapshot could not be serialised to JSON.
 //!
-//! **Cause:** Internal error during schema hash computation. If you encounter this, please
-//! report it as a bug.
+//! **Cause:** Internal error. If you encounter this, please report it as a bug.
 //!
 //! ## `PotentiallyUnmanagedKeyspace { keyspace, metadata_keyspace }`
 //!
@@ -230,21 +243,19 @@
 //!   to record all existing migrations as applied without re-running them. See
 //!   [`guide::existing_databases`][super::existing_databases] for the full workflow.
 //!
-//! ## `InvalidMetadataKeyspace(name)`
+//! ## `InvalidKeyspaceName(name)`
 //!
-//! The metadata keyspace name passed to [`migrate`][crate::migrate] or
-//! [`revalidate_migration`][crate::revalidate_migration] contains characters that are not
-//! permitted.
+//! The application or metadata keyspace name is not a valid unquoted CQL keyspace name.
 //!
-//! **Cause:** Only ASCII letters, digits, and underscores are allowed in the metadata
-//! keyspace name. The restriction exists because the name is interpolated directly into CQL
-//! format strings; anything else would be a CQL injection risk.
+//! **Cause:** Names must start with a lowercase ASCII letter, contain only lowercase ASCII
+//! letters, digits and underscores, and be at most 48 characters long. Names are
+//! interpolated into CQL statements, so anything else is rejected rather than quoted.
 //!
-//! **Response:** Use only `[a-zA-Z0-9_]` characters. The default
+//! **Response:** Use a lowercase name. The default
 //! [`METADATA_KEYSPACE`][crate::METADATA_KEYSPACE] (`scylla_rs_migrate`) always passes
 //! this check.
 //!
-//! ## Driver errors (`NewSessionError`, `UseKeyspaceError`, `MetadataError`, `IntoRowsResultError`, `RowsError`, `MaybeFirstRowError`)
+//! ## Other driver errors (`NewSessionError`, `UseKeyspaceError`, `MetadataError`, `IntoRowsResultError`, `RowsError`, `MaybeFirstRowError`)
 //!
 //! These wrap errors from the underlying Scylla driver. Common causes:
 //!

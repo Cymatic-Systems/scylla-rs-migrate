@@ -1,9 +1,9 @@
 mod fixture_migrations_many;
 mod helpers;
 
-use helpers::{bare_session_for, fresh_keyspace, prepared_session_for, uri_for, Backend};
+use helpers::{bare_session_for, new_keyspace, prepared_session_for, uri_for, Backend};
 use rstest::rstest;
-use scylla_rs_migrate::{cli, execute_statements, metadata, run_migration, MigrationError, Session, METADATA_KEYSPACE};
+use scylla_rs_migrate::{cli, execute_statements, metadata, run_migration, MetadataConsistency, MigrationError, Session, METADATA_KEYSPACE};
 
 async fn up_a(session: &Session) -> Result<(), MigrationError> {
     execute_statements(session, "CREATE TABLE IF NOT EXISTS cli_table_a (id uuid PRIMARY KEY)").await
@@ -14,11 +14,11 @@ async fn down_a(session: &Session) -> Result<(), MigrationError> {
 }
 
 async fn up_fail(_session: &Session) -> Result<(), MigrationError> {
-    Err(MigrationError::SchemaMismatch)
+    Err(MigrationError::InvalidMigrationData("up failed".to_owned()))
 }
 
 async fn down_fail(_session: &Session) -> Result<(), MigrationError> {
-    Err(MigrationError::InvalidMigrationData)
+    Err(MigrationError::InvalidMigrationData("down failed".to_owned()))
 }
 
 // cli::baseline
@@ -242,11 +242,12 @@ async fn revalidate_all_empty_list_is_noop_expect_ok(
 async fn config_for(backend: Backend) -> cli::Config {
     cli::Config {
         uri: uri_for(backend).await,
-        keyspace: fresh_keyspace(),
+        keyspace: new_keyspace(&bare_session_for(backend).await).await,
         user: None,
         password: None,
         lock_timeout_secs: 30,
         metadata_keyspace: METADATA_KEYSPACE.to_owned(),
+        metadata_consistency: MetadataConsistency::Quorum,
     }
 }
 
@@ -269,20 +270,22 @@ async fn cli_run_partial_and_rollback_accept_generated_functions_expect_ok(
     // Given
     let config = config_for(backend).await;
 
-    // When / Then: each call opens its own fresh session, so rollback must also work
-    // without a session that a previous migrate switched to the keyspace.
+    // When
     cli::run_partial(config.clone(), 1, fixture_migrations_many::migrate_up)
         .await
         .expect("run_partial failed");
-    assert_eq!(applied(backend, &config.keyspace).await, ["v001_alpha"]);
-
+    let after_partial = applied(backend, &config.keyspace).await;
     cli::run(config.clone(), fixture_migrations_many::migrate_all)
         .await
         .expect("run failed");
-    assert_eq!(applied(backend, &config.keyspace).await, ["v001_alpha", "v002_beta", "v003_gamma"]);
-
+    let after_run = applied(backend, &config.keyspace).await;
     cli::rollback(config.clone(), 2, fixture_migrations_many::migrate_down)
         .await
         .expect("rollback failed");
-    assert_eq!(applied(backend, &config.keyspace).await, ["v001_alpha"]);
+    let after_rollback = applied(backend, &config.keyspace).await;
+
+    // Then
+    assert_eq!(after_partial, ["v001_alpha"]);
+    assert_eq!(after_run, ["v001_alpha", "v002_beta", "v003_gamma"]);
+    assert_eq!(after_rollback, ["v001_alpha"]);
 }

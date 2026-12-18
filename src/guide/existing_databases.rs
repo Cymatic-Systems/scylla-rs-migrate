@@ -25,7 +25,7 @@
 //! function drops everything it created:
 //!
 //! ```rust,ignore
-//! // src/migrations/v202412100000_initial_schema.rs
+//! // src/migrations/v20241210000000_initial_schema.rs
 //! use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 //!
 //! pub async fn up(session: &Session) -> Result<(), MigrationError> {
@@ -52,7 +52,7 @@
 //! Register it in `mod.rs`:
 //!
 //! ```rust,ignore
-//! scylla_rs_migrate::define_migrations![v202412100000_initial_schema];
+//! scylla_rs_migrate::define_migrations![v20241210000000_initial_schema];
 //! ```
 //!
 //! ## Step 3: Run `baseline`
@@ -66,6 +66,9 @@
 //!     --keyspace my_app \
 //!     --path src/migrations
 //! ```
+//!
+//! If the directory already holds more than one migration, pass `--to <name>` with the last
+//! migration that matches the live database; later ones are left pending and run normally.
 //!
 //! After this completes, calling [`migrate`][crate::migrate] will see all those migrations
 //! as already applied and skip them. Any new migration files added after this point will

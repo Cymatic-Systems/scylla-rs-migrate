@@ -17,15 +17,16 @@
 //!
 //! ```rust,ignore
 //! scylla_rs_migrate::define_migrations![
-//!     v202411201530_create_users,
-//!     v202411201531_add_email,
-//!     v202411201532_add_phone,
+//!     v20241120153000_create_users,
+//!     v20241120153100_add_email,
+//!     v20241120153200_add_phone,
 //! ];
 //! ```
 //!
-//! You list each migration by its module name. The order determines execution order.
-//! The `scylla-rs-migrate add` CLI command inserts new entries in sorted order
-//! automatically; you rarely need to edit this file by hand.
+//! You list each migration by its module name. Migrations run in name order, so the list
+//! must be sorted: an out-of-order or duplicate entry is a compile error. The
+//! `scylla-rs-migrate add` CLI command inserts new entries in sorted order automatically;
+//! you rarely need to edit this file by hand.
 //!
 //! **Why this mode is preferred:** adding a migration modifies `mod.rs`, which Cargo treats
 //! as a source change and recompiles the macro. Discovery mode does not have this property;
@@ -51,12 +52,12 @@
 //!
 //! ## What the macro generates
 //!
-//! For a list `[v202411201530_create_users, v202411201531_add_email]`, the generated code
+//! For a list `[v20241120153000_create_users, v20241120153100_add_email]`, the generated code
 //! is roughly:
 //!
 //! ```rust,ignore
-//! mod v202411201530_create_users;
-//! mod v202411201531_add_email;
+//! mod v20241120153000_create_users;
+//! mod v20241120153100_add_email;
 //!
 //! pub async fn migrate_all(
 //!     session: &scylla_rs_migrate::Session,
@@ -65,21 +66,21 @@
 //! ) -> Result<(), scylla_rs_migrate::MigrationError> {
 //!     scylla_rs_migrate::check_missing_migrations(
 //!         session, keyspace, metadata_keyspace,
-//!         &["v202411201530_create_users", "v202411201531_add_email"],
+//!         &["v20241120153000_create_users", "v20241120153100_add_email"],
 //!     ).await?;
 //!     scylla_rs_migrate::run_migration(
 //!         session, keyspace, metadata_keyspace,
-//!         "v202411201530_create_users",
-//!         v202411201530_create_users::up,
-//!         v202411201530_create_users::down,
-//!         include_str!("v202411201530_create_users.rs"),
+//!         "v20241120153000_create_users",
+//!         v20241120153000_create_users::up,
+//!         v20241120153000_create_users::down,
+//!         include_str!("v20241120153000_create_users.rs"),
 //!     ).await?;
 //!     scylla_rs_migrate::run_migration(
 //!         session, keyspace, metadata_keyspace,
-//!         "v202411201531_add_email",
-//!         v202411201531_add_email::up,
-//!         v202411201531_add_email::down,
-//!         include_str!("v202411201531_add_email.rs"),
+//!         "v20241120153100_add_email",
+//!         v20241120153100_add_email::up,
+//!         v20241120153100_add_email::down,
+//!         include_str!("v20241120153100_add_email.rs"),
 //!     ).await?;
 //!     Ok(())
 //! }
@@ -101,7 +102,7 @@
 //! Note that the stored migration **tag** in the database is the transformed identifier, not
 //! the original filename.
 //!
-//! **Recommendation:** use the `v{YYYYMMDDHHMM}_{description}` convention. The `v` prefix
+//! **Recommendation:** use the `v{YYYYMMDDHHMMSS}_{description}` convention. The `v` prefix
 //! prevents the underscore prepend, keeps names valid identifiers without transformation,
 //! and sorts correctly against any other `v`-prefixed names.
 //!
@@ -112,7 +113,7 @@
 //!
 //! ```rust,ignore
 //! mod migrations {
-//!     scylla_rs_migrate::define_migrations![v202411201530_create_users];
+//!     scylla_rs_migrate::define_migrations![v20241120153000_create_users];
 //! }
 //! ```
 //!

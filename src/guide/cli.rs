@@ -9,21 +9,41 @@
 //! cargo install scylla-rs-migrate --features cli
 //! ```
 //!
+//! ## Connection flags
+//!
+//! Every command that talks to the database takes the same connection flags, each of which
+//! can also be set through an environment variable. Run `scylla-rs-migrate <command> --help`
+//! for the full list; the main ones are:
+//!
+//! | Flag | Environment variable | Default |
+//! |---|---|---|
+//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
+//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
+//! | `--user` / `--password` | `SCYLLA_USER` / `SCYLLA_PASSWORD` | (none) |
+//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
+//! | `--metadata-consistency` | `SCYLLA_METADATA_CONSISTENCY` | `quorum` |
+//! | `--lock-timeout-secs` | `SCYLLA_LOCK_TIMEOUT_SECS` | `300` |
+//!
+//! The same flags make up [`cli::Config`][crate::cli::Config], so a migration binary that
+//! flattens it into its own arguments accepts them too. See
+//! [`guide::safety`][super::safety] for what `--metadata-consistency` changes.
+//!
 //! ## `add`: scaffold a new migration file
 //!
 //! ```bash
 //! scylla-rs-migrate add <name> [--path <dir>]
 //! ```
 //!
-//! Creates a timestamped migration file and, if `mod.rs` uses explicit list mode, inserts
-//! the new entry in sorted order.
+//! Creates a migration file named `v{UTC timestamp}_{name}.rs` and, if `mod.rs` uses
+//! explicit list mode, inserts the new entry in sorted order. `name` may contain lowercase
+//! letters, digits and underscores. An existing file is never overwritten.
 //!
 //! **Example:**
 //!
 //! ```bash
 //! scylla-rs-migrate add create_users
-//! # Created src/migrations/v202411201530_create_users.rs
-//! # Updated src/migrations/mod.rs (added v202411201530_create_users)
+//! # Created src/migrations/v20241120153000_create_users.rs
+//! # Updated src/migrations/mod.rs (added v20241120153000_create_users)
 //! ```
 //!
 //! The generated file contains `up` and `down` stubs:
@@ -62,11 +82,11 @@
 //! ## `run`: run pending migrations
 //!
 //! ```bash
-//! scylla-rs-migrate run [--uri <uri>] --keyspace <ks> [--user <u>] [--password <p>] [--bin <name>] [--limit <n>]
+//! scylla-rs-migrate run --keyspace <ks> [connection flags] [--bin <name>] [--limit <n>]
 //! ```
 //!
-//! Invokes `cargo run --bin <bin> --` with connection details passed as environment
-//! variables. Requires a migration binary in your project (see
+//! Invokes `cargo run --bin <bin> --` with the connection flags passed as the environment
+//! variables listed under [connection flags](#connection-flags). Requires a migration binary in your project (see
 //! [`guide::getting_started`][super::getting_started]).
 //!
 //! **Example:**
@@ -77,18 +97,10 @@
 //! scylla-rs-migrate run --keyspace my_app --limit 1   # apply only the next pending migration
 //! ```
 //!
-//! Most flags read a matching environment variable so you can configure them without
-//! repeating them on every invocation:
-//!
-//! | Flag | Environment variable (read by CLI) | Default |
-//! |---|---|---|
-//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
-//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
-//! | `--user` | `SCYLLA_USER` | (none) |
-//! | `--password` | `SCYLLA_PASSWORD` | (none) |
-//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
-//! | `--bin` | | `migrate` |
-//! | `--limit <n>` | | (none, applies all) |
+//! | Flag | Default |
+//! |---|---|
+//! | `--bin <name>` | `migrate` |
+//! | `--limit <n>` | (none, applies all) |
 //!
 //! When `--limit N` is set, the tool passes `SCYLLA_MIGRATE_LIMIT=N` to the migration
 //! binary, and [`cli::dispatch`][crate::cli::dispatch] uses it to apply only the next `N`
@@ -102,33 +114,31 @@
 //! ## `baseline`: mark migrations as applied without running them
 //!
 //! ```bash
-//! scylla-rs-migrate baseline [--uri <uri>] --keyspace <ks> [--path <dir>]
+//! scylla-rs-migrate baseline --keyspace <ks> [connection flags] [--path <dir>] [--to <name>]
 //! ```
 //!
-//! Scans `--path` for migration files, computes their checksums, and records each one as
-//! `APPLIED` in the metadata table without executing any `up` function. Already-recorded
-//! migrations are skipped. Use this when adopting an existing database. See
+//! Scans `--path` for migration files, computes their checksums, and records each one up to
+//! and including `--to` as `APPLIED` in the metadata table without executing any `up`
+//! function. Already-recorded migrations are skipped. `--to` is required when the directory
+//! holds more than one migration, so newer migrations that still need to run are never
+//! marked as applied by accident. Use this when adopting an existing database. See
 //! [`guide::existing_databases`][super::existing_databases] for the full workflow.
 //!
 //! **Example:**
 //!
 //! ```bash
-//! scylla-rs-migrate baseline --keyspace my_app
+//! scylla-rs-migrate baseline --keyspace my_app --to v20241210000000_initial_schema
 //! ```
 //!
-//! | Flag | Environment variable | Default |
-//! |---|---|---|
-//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
-//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
-//! | `--user` | `SCYLLA_USER` | (none) |
-//! | `--password` | `SCYLLA_PASSWORD` | (none) |
-//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
-//! | `--path` | | `src/migrations` |
+//! | Flag | Default |
+//! |---|---|
+//! | `--path <dir>` | `src/migrations` |
+//! | `--to <name>` | (required with several migrations) |
 //!
 //! ## `status`: show recorded migration state
 //!
 //! ```bash
-//! scylla-rs-migrate status [--uri <uri>] --keyspace <ks> [--user <u>] [--password <p>]
+//! scylla-rs-migrate status --keyspace <ks> [connection flags]
 //! ```
 //!
 //! Connects directly to the database and prints all migrations recorded in the metadata
@@ -139,9 +149,9 @@
 //! ```text
 //! Migrations for keyspace 'my_app' (metadata: scylla_rs_migrate):
 //!
-//!   APPLIED     v202411201530_create_users                        2024-11-20 15:30:01 UTC
-//!   APPLIED     v202411201531_add_email                           2024-11-20 15:31:05 UTC
-//!   FAILED      v202411201532_add_index                           2024-11-20 15:32:10 UTC
+//!   APPLIED     v20241120153000_create_users                        2024-11-20 15:30:01 UTC
+//!   APPLIED     v20241120153100_add_email                           2024-11-20 15:31:05 UTC
+//!   FAILED      v20241120153200_add_index                           2024-11-20 15:32:10 UTC
 //!
 //! 2 applied, 1 failed.
 //! ```
@@ -149,13 +159,6 @@
 //! Exits with code 1 if any migrations are in `FAILED` state, so it can be used as a
 //! health check in deployment pipelines.
 //!
-//! | Flag | Environment variable | Default |
-//! |---|---|---|
-//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
-//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
-//! | `--user` | `SCYLLA_USER` | (none) |
-//! | `--password` | `SCYLLA_PASSWORD` | (none) |
-//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
 //!
 //! **Note:** `status` only shows migrations already recorded in the database. To see
 //! which migrations are compiled into the binary but not yet applied, call
@@ -165,7 +168,7 @@
 //! ## `revalidate-all`: update checksums for all applied migrations
 //!
 //! ```bash
-//! scylla-rs-migrate revalidate-all [--uri <uri>] --keyspace <ks> [--path <dir>]
+//! scylla-rs-migrate revalidate-all --keyspace <ks> [connection flags] [--path <dir>]
 //! ```
 //!
 //! Scans `--path` for migration files and calls `revalidate` on each one that is already
@@ -175,19 +178,14 @@
 //! `rustfmt` pass or a comment cleanup) to bring all stored checksums up to date in one
 //! command instead of running `revalidate` once per file.
 //!
-//! | Flag | Environment variable | Default |
-//! |---|---|---|
-//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
-//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
-//! | `--user` | `SCYLLA_USER` | (none) |
-//! | `--password` | `SCYLLA_PASSWORD` | (none) |
-//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
-//! | `--path` | | `src/migrations` |
+//! | Flag | Default |
+//! |---|---|
+//! | `--path <dir>` | `src/migrations` |
 //!
 //! ## `revalidate`: update checksum after an intentional change
 //!
 //! ```bash
-//! scylla-rs-migrate revalidate <name> [--uri <uri>] --keyspace <ks> [--path <dir>]
+//! scylla-rs-migrate revalidate <name> --keyspace <ks> [connection flags] [--path <dir>]
 //! ```
 //!
 //! Reads a migration source file from disk, recomputes its checksum (identical to what
@@ -201,7 +199,7 @@
 //! **Example:**
 //!
 //! ```bash
-//! scylla-rs-migrate revalidate v202411201530_create_users \
+//! scylla-rs-migrate revalidate v20241120153000_create_users \
 //!     --keyspace my_app \
 //!     --uri localhost:9042
 //! ```
@@ -211,14 +209,9 @@
 //!
 //! **Options:**
 //!
-//! | Flag | Environment variable | Default |
-//! |---|---|---|
-//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
-//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
-//! | `--user` | `SCYLLA_USER` | (none) |
-//! | `--password` | `SCYLLA_PASSWORD` | (none) |
-//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
-//! | `--path` | | `src/migrations` |
+//! | Flag | Default |
+//! |---|---|
+//! | `--path <dir>` | `src/migrations` |
 //!
 //! **Error conditions:**
 //!
@@ -226,10 +219,21 @@
 //!   `revalidate` will not create a record for a migration that was never run.
 //! - File not found: if `<path>/<name>.rs` does not exist, the command exits with code 1.
 //!
+//! ## `accept-schema`: keep a schema change made outside the migration system
+//!
+//! ```bash
+//! scylla-rs-migrate accept-schema --keyspace <ks> [connection flags]
+//! ```
+//!
+//! Records the current schema of the keyspace as the expected one, under the migration
+//! lock, and prints the differences it accepted. Use this after a
+//! [`SchemaMismatch`][crate::MigrationError::SchemaMismatch] caused by a change you want to
+//! keep. See [`guide::safety`][super::safety].
+//!
 //! ## `rollback`: roll back the last N applied migrations
 //!
 //! ```bash
-//! scylla-rs-migrate rollback [--uri <uri>] --keyspace <ks> [--count <n>] [--bin <name>]
+//! scylla-rs-migrate rollback --keyspace <ks> [connection flags] [--count <n>] [--bin <name>]
 //! ```
 //!
 //! Invokes `cargo run --bin <bin> --` with `SCYLLA_ROLLBACK_COUNT=N` set in the environment,
@@ -247,15 +251,10 @@
 //! scylla-rs-migrate rollback --keyspace my_app --count 3 # roll back the last 3
 //! ```
 //!
-//! | Flag | Environment variable (read by CLI) | Default |
-//! |---|---|---|
-//! | `--uri` | `SCYLLA_URI` | `localhost:9042` |
-//! | `--keyspace` | `SCYLLA_KEYSPACE` | (required) |
-//! | `--user` | `SCYLLA_USER` | (none) |
-//! | `--password` | `SCYLLA_PASSWORD` | (none) |
-//! | `--metadata-keyspace` | `SCYLLA_METADATA_KEYSPACE` | `scylla_rs_migrate` |
-//! | `--count <n>` | | `1` |
-//! | `--bin` | | `migrate` |
+//! | Flag | Default |
+//! |---|---|
+//! | `--count <n>` | `1` |
+//! | `--bin <name>` | `migrate` |
 //!
 //! `SCYLLA_ROLLBACK_COUNT` is **set on the subprocess** by this tool so the migration
 //! binary knows how many migrations to roll back. It is not read by the CLI tool itself;
@@ -281,9 +280,11 @@
 //!
 //! ## Library API (`cli` module)
 //!
-//! Every operation the CLI tool performs is also available as a library function in
-//! [`scylla_rs_migrate::cli`][crate::cli], so you can call them from application code or
-//! tooling without spawning a subprocess.
+//! The [`scylla_rs_migrate::cli`][crate::cli] module exposes the building blocks of the CLI
+//! tool as library functions, so you can call them from application code or tooling without
+//! spawning a subprocess. The remaining commands map to top-level functions:
+//! `revalidate` to [`revalidate_migration`][crate::revalidate_migration] and `accept-schema`
+//! to [`accept_current_schema`][crate::accept_current_schema].
 //!
 //! ### `Config` and `connect`: connection setup
 //!
@@ -301,6 +302,7 @@
 //!     password: std::env::var("SCYLLA_PASSWORD").ok(),
 //!     lock_timeout_secs: 300,
 //!     metadata_keyspace: scylla_rs_migrate::METADATA_KEYSPACE.to_owned(),
+//!     metadata_consistency: scylla_rs_migrate::MetadataConsistency::Quorum,
 //! };
 //! let session = connect(&config).await?;
 //! ```
@@ -373,8 +375,8 @@
 //!
 //! ```rust,ignore
 //! let migrations = &[
-//!     ("v202411201530_create_users", include_str!("migrations/v202411201530_create_users.rs")),
-//!     ("v202411201531_add_email",    include_str!("migrations/v202411201531_add_email.rs")),
+//!     ("v20241120153000_create_users", include_str!("migrations/v20241120153000_create_users.rs")),
+//!     ("v20241120153100_add_email",    include_str!("migrations/v20241120153100_add_email.rs")),
 //! ];
 //! let report = scylla_rs_migrate::cli::baseline(&session, "my_keyspace", METADATA_KEYSPACE, migrations).await?;
 //! println!("{} baselined, {} skipped", report.baselined, report.skipped);
@@ -386,7 +388,7 @@
 //!
 //! ```rust,ignore
 //! let migrations = &[
-//!     ("v202411201530_create_users", include_str!("migrations/v202411201530_create_users.rs")),
+//!     ("v20241120153000_create_users", include_str!("migrations/v20241120153000_create_users.rs")),
 //! ];
 //! let report = scylla_rs_migrate::cli::revalidate_all(&session, "my_keyspace", METADATA_KEYSPACE, migrations).await?;
 //! println!("{} revalidated, {} skipped", report.revalidated, report.skipped);

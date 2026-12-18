@@ -3,7 +3,7 @@ mod helpers;
 use helpers::{bare_session_for, fresh_keyspace, prepared_session_for, Backend};
 use rstest::rstest;
 use scylla::statement::batch::Batch;
-use scylla_rs_migrate::{metadata, MigrationError, METADATA_KEYSPACE};
+use scylla_rs_migrate::{accept_current_schema, metadata, MigrationError, METADATA_KEYSPACE};
 use uuid::Uuid;
 
 #[rstest]
@@ -39,10 +39,116 @@ async fn schema_check_fails_after_manual_change_expect_error(
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::SchemaMismatch)),
+        matches!(&result, Err(MigrationError::SchemaMismatch { differences, .. }) if !differences.is_empty()),
         "expected SchemaMismatch, got {:?}",
         result
     );
+}
+
+#[rstest]
+#[case("CREATE TABLE {}.base (id uuid PRIMARY KEY, name text)", "ALTER TABLE {}.base ADD email text", "added tables.base.columns.email")]
+#[case("CREATE TABLE {}.base (id uuid PRIMARY KEY, name text)", "DROP TABLE {}.base", "removed tables.base")]
+#[case("CREATE TYPE {}.addr (street text)", "ALTER TYPE {}.addr ADD city text", "changed user_defined_types.addr")]
+#[tokio::test]
+async fn schema_mismatch_lists_differences_expect_schema_mismatch(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+    #[case] recorded: &'static str,
+    #[case] manual: &'static str,
+    #[case] expected: &'static str,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    session.query_unpaged(recorded.replace("{}", &ks), &[]).await.expect("recorded change failed");
+    accept_current_schema(&session, &ks, 30, METADATA_KEYSPACE).await.expect("accept failed");
+    session.query_unpaged(manual.replace("{}", &ks), &[]).await.expect("manual change failed");
+
+    // When
+    let result = metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE).await;
+
+    // Then
+    match result {
+        Err(MigrationError::SchemaMismatch { keyspace, differences }) => {
+            assert_eq!(keyspace, ks);
+            assert_eq!(differences, [expected]);
+        }
+        other => panic!("expected SchemaMismatch, got {other:?}"),
+    }
+}
+
+#[rstest]
+#[case("ALTER TABLE {}.tuned WITH comment = 'tuned'")]
+#[case("ALTER TABLE {}.tuned WITH default_time_to_live = 3600")]
+#[case("ALTER TABLE {}.tuned WITH gc_grace_seconds = 3600")]
+#[case("ALTER KEYSPACE {} WITH durable_writes = false")]
+#[tokio::test]
+async fn schema_check_ignores_option_changes_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+    #[case] cql_template: &'static str,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    session
+        .query_unpaged(format!("CREATE TABLE {ks}.tuned (id uuid PRIMARY KEY)"), &[])
+        .await
+        .expect("table creation failed");
+    accept_current_schema(&session, &ks, 30, METADATA_KEYSPACE).await.expect("accept failed");
+    session.query_unpaged(cql_template.replace("{}", &ks), &[]).await.expect("option change failed");
+
+    // When
+    let result = metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE).await;
+
+    // Then
+    result.expect("option changes must not count as schema changes");
+}
+
+#[rstest]
+#[tokio::test]
+async fn accept_current_schema_resolves_mismatch_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    session
+        .query_unpaged(format!("CREATE TABLE {ks}.hotfix (id uuid PRIMARY KEY)"), &[])
+        .await
+        .expect("manual change failed");
+
+    // When
+    let accepted = accept_current_schema(&session, &ks, 30, METADATA_KEYSPACE).await.expect("accept failed");
+
+    // Then
+    assert_eq!(accepted, ["added tables.hotfix"]);
+    metadata::common::check_schema_consistency(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("schema should match after accepting it");
+    let again = accept_current_schema(&session, &ks, 30, METADATA_KEYSPACE).await.expect("second accept failed");
+    assert!(again.is_empty(), "nothing left to accept, got {again:?}");
+}
+
+#[rstest]
+#[tokio::test]
+async fn accept_current_schema_while_locked_expect_lock_not_acquired(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 30)
+        .await
+        .expect("lock query failed")
+        .expect("lock should be free");
+
+    // When
+    let result = accept_current_schema(&session, &ks, 30, METADATA_KEYSPACE).await;
+
+    // Then
+    assert!(
+        matches!(&result, Err(MigrationError::LockNotAcquired { keyspace, holder: Some(holder) })
+            if *keyspace == ks && holder.contains("locked")),
+        "got {result:?}"
+    );
+    metadata::common::unlock_schema_updates(&session, &ks, METADATA_KEYSPACE, lock)
+        .await
+        .expect("failed to release lock");
 }
 
 #[rstest]
@@ -59,7 +165,7 @@ async fn check_schema_consistency_before_setup_expect_error(
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::KeyspaceNotFound)),
+        matches!(&result, Err(MigrationError::KeyspaceNotFound(name)) if *name == ks),
         "expected KeyspaceNotFound for uninitialized keyspace, got {:?}",
         result
     );
@@ -246,7 +352,7 @@ async fn check_schema_consistency_returns_invalid_data_when_metadata_row_deleted
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::InvalidMigrationData)),
+        matches!(result, Err(MigrationError::InvalidMigrationData(_))),
         "expected InvalidMigrationData when metadata row is missing, got {:?}",
         result
     );

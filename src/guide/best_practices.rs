@@ -58,8 +58,10 @@
 //!
 //! ## Write `up` idempotently where possible
 //!
-//! A failed migration is never recorded, so the next `migrate` call will retry it from the
-//! start. If `down` cleaned up successfully the retry begins from a clean slate, but writing
+//! A migration whose `up` fails is not recorded when its `down` succeeds, so the next
+//! `migrate` call retries it from the start. (If `down` fails too, it is recorded as
+//! `FAILED` and needs manual attention instead.) The retry begins from a clean slate only if
+//! `down` undid everything `up` did; writing
 //! `up` with `IF NOT EXISTS` guards adds a second layer of safety:
 //!
 //! ```rust,ignore

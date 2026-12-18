@@ -3,11 +3,11 @@ mod fixture_migrations_empty;
 mod fixture_migrations_many;
 mod helpers;
 
-use helpers::{bare_session_for, fresh_keyspace, prepared_session_for, Backend};
+use helpers::{bare_session_for, fresh_keyspace, new_keyspace, prepared_session_for, Backend};
 use rstest::rstest;
 use scylla_rs_migrate::{
     check_missing_migrations, execute_statements, metadata, migrate, migrate_partial, rollback,
-    run_migration, MigrationError, Session, METADATA_KEYSPACE,
+    run_migration, MetadataConsistency, MigrationError, Session, METADATA_KEYSPACE,
 };
 use std::time::Duration;
 
@@ -49,7 +49,7 @@ async fn migrate_errors_when_lock_held_expect_lock_not_acquired(
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::LockNotAcquired)),
+        matches!(result, Err(MigrationError::LockNotAcquired { .. })),
         "expected LockNotAcquired, got {:?}",
         result
     );
@@ -73,7 +73,7 @@ async fn migrate_releases_lock_on_failure_expect_error(
         _keyspace: &str,
         _metadata_keyspace: &str,
     ) -> Result<(), MigrationError> {
-        Err(MigrationError::SchemaMismatch)
+        Err(MigrationError::InvalidMigrationData("always fails".to_owned()))
     }
 
     // Given
@@ -184,7 +184,7 @@ async fn migrate_concurrent_exactly_one_succeeds_expect_lock_not_acquired(
     let ok_count = results.iter().filter(|r| r.is_ok()).count();
     let lock_err_count = results
         .iter()
-        .filter(|r| matches!(r, Err(MigrationError::LockNotAcquired)))
+        .filter(|r| matches!(r, Err(MigrationError::LockNotAcquired { .. })))
         .count();
 
     assert_eq!(ok_count, 1, "exactly one migrate call should succeed");
@@ -415,18 +415,18 @@ async fn rollback_then_reapply_expect_ok(
 async fn migrate_many_second_run_is_noop_expect_ok(
     #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
-    // Given: all migrations already applied
+    // Given
     let (session, ks) = prepared_session_for(backend).await;
     migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
         .await
         .expect("first run failed");
 
-    // When: run again, everything should be skipped
+    // When
     migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
         .await
         .expect("second run failed");
 
-    // Then: still exactly 3 records (no duplicates)
+    // Then
     let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
         .await
         .expect("failed to fetch executed migrations");
@@ -435,7 +435,7 @@ async fn migrate_many_second_run_is_noop_expect_ok(
 
 #[rstest]
 #[tokio::test]
-async fn migrate_errors_with_invalid_metadata_keyspace_expect_invalid_keyspace(
+async fn migrate_errors_with_invalid_metadata_keyspace_expect_invalid_keyspace_name(
     #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
@@ -447,8 +447,8 @@ async fn migrate_errors_with_invalid_metadata_keyspace_expect_invalid_keyspace(
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::InvalidMetadataKeyspace(_))),
-        "expected InvalidMetadataKeyspace, got {:?}",
+        matches!(result, Err(MigrationError::InvalidKeyspaceName(_))),
+        "expected InvalidKeyspaceName, got {:?}",
         result
     );
 }
@@ -532,7 +532,7 @@ async fn migrate_partial_errors_when_lock_held_expect_lock_not_acquired(
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::LockNotAcquired)),
+        matches!(result, Err(MigrationError::LockNotAcquired { .. })),
         "expected LockNotAcquired, got {:?}",
         result
     );
@@ -552,7 +552,7 @@ async fn migrate_partial_releases_lock_on_failure_expect_error(
         _metadata_keyspace: &str,
         _count: usize,
     ) -> Result<(), MigrationError> {
-        Err(MigrationError::SchemaMismatch)
+        Err(MigrationError::InvalidMigrationData("always fails".to_owned()))
     }
 
     // Given
@@ -592,7 +592,7 @@ async fn rollback_errors_when_lock_held_expect_lock_not_acquired(
 
     // Then
     assert!(
-        matches!(result, Err(MigrationError::LockNotAcquired)),
+        matches!(result, Err(MigrationError::LockNotAcquired { .. })),
         "expected LockNotAcquired, got {:?}",
         result
     );
@@ -612,7 +612,7 @@ async fn rollback_releases_lock_on_failure_expect_error(
         _metadata_keyspace: &str,
         _count: usize,
     ) -> Result<(), MigrationError> {
-        Err(MigrationError::SchemaMismatch)
+        Err(MigrationError::InvalidMigrationData("always fails".to_owned()))
     }
 
     // Given
@@ -646,7 +646,7 @@ async fn down_drops_table(session: &Session) -> Result<(), MigrationError> {
 }
 
 async fn up_fails(_session: &Session) -> Result<(), MigrationError> {
-    Err(MigrationError::InvalidMigrationData)
+    Err(MigrationError::InvalidMigrationData("up failed".to_owned()))
 }
 
 async fn down_noop(_session: &Session) -> Result<(), MigrationError> {
@@ -667,15 +667,15 @@ async fn only_first(s: &Session, ks: &str, mks: &str) -> Result<(), MigrationErr
 async fn migrate_after_partially_failed_run_expect_ok(
     #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
-    // Given: a run where the first migration changed the schema and the second failed
+    // Given
     let (session, ks) = prepared_session_for(backend).await;
     let first = migrate(&session, &ks, 30, METADATA_KEYSPACE, first_succeeds_second_fails).await;
-    assert!(matches!(first, Err(MigrationError::InvalidMigrationData)), "got {first:?}");
 
-    // When: the next run no longer contains the failing migration
+    // When
     let second = migrate(&session, &ks, 30, METADATA_KEYSPACE, only_first).await;
 
-    // Then: the stored schema version followed the recorded migration
+    // Then
+    assert!(matches!(first, Err(MigrationError::InvalidMigrationData(_))), "got {first:?}");
     second.expect("second run should not report SchemaMismatch");
 }
 
@@ -696,7 +696,10 @@ async fn migrate_releases_lock_after_schema_mismatch_expect_ok(
     let result = migrate(&session, &ks, 30, METADATA_KEYSPACE, only_first).await;
 
     // Then
-    assert!(matches!(result, Err(MigrationError::SchemaMismatch)), "got {result:?}");
+    assert!(
+        matches!(&result, Err(MigrationError::SchemaMismatch { differences, .. }) if differences == &["added tables.out_of_band"]),
+        "got {result:?}"
+    );
     let lock = metadata::common::lock_schema_updates(&session, &ks, METADATA_KEYSPACE, 30)
         .await
         .expect("lock query failed")
@@ -763,4 +766,25 @@ async fn update_migration_metadata_without_lock_expect_lock_expired(
 
     // Then
     assert!(matches!(result, Err(MigrationError::LockExpired)), "got {result:?}");
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_with_local_quorum_metadata_consistency_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let session = bare_session_for(backend).await.with_metadata_consistency(MetadataConsistency::LocalQuorum);
+    let ks = new_keyspace(&session).await;
+
+    // When
+    migrate(&session, &ks, 30, METADATA_KEYSPACE, fixture_migrations_many::migrate_all)
+        .await
+        .expect("migrate failed");
+
+    // Then
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert_eq!(done.len(), 3);
 }

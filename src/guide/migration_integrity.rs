@@ -1,7 +1,8 @@
 //! # Migration integrity (checksums)
 //!
-//! Every migration file is hashed at compile time. The hash is stored in the metadata
-//! table the first time the migration runs and verified on every subsequent startup.
+//! The source of every migration file is embedded in the binary at compile time and hashed
+//! when migrations run. The hash is stored in the metadata table the first time the
+//! migration runs and verified on every subsequent run.
 //! Editing an already-applied migration file causes
 //! [`MigrationError::ChecksumMismatch`][crate::MigrationError::ChecksumMismatch], which
 //! aborts the entire migration run before any `up` function executes.
@@ -9,8 +10,8 @@
 //! ## What is hashed
 //!
 //! The hash is computed over the **Rust token stream** of the source file, not raw bytes.
-//! The source is parsed into tokens (via `proc_macro2`), which strips all comments and
-//! collapses all whitespace, and the resulting normalized token string is hashed with
+//! The source is parsed into tokens (via `proc_macro2`), which drops comments (including
+//! doc comments) and whitespace, and a canonical rendering of the tokens is hashed with
 //! SHA-256.
 //!
 //! | Change to the migration file | Affects checksum? |
@@ -19,7 +20,7 @@
 //! | Different logic, control flow, or conditions | **Yes** |
 //! | Renamed identifier or variable | **Yes** |
 //! | Added or changed import | **Yes** |
-//! | Added, edited, or removed comment | No |
+//! | Added, edited, or removed comment or doc comment | No |
 //! | Reformatted by `rustfmt` | No |
 //! | Different whitespace or blank lines | No |
 //!
@@ -51,12 +52,12 @@
 //! checksum with the CLI:
 //!
 //! ```bash
-//! scylla-rs-migrate revalidate v202411201530_create_users \
+//! scylla-rs-migrate revalidate v20241120153000_create_users \
 //!     --keyspace my_app \
 //!     --uri localhost:9042
 //! ```
 //!
-//! This reads `src/migrations/v202411201530_create_users.rs` from disk, normalizes it
+//! This reads `src/migrations/v20241120153000_create_users.rs` from disk, normalizes it
 //! identically to how `run_migration` does, and overwrites the stored value. The command
 //! refuses to operate on a migration that has never been applied. Use `--path` if your
 //! migrations are not in `src/migrations`.
@@ -72,7 +73,7 @@
 //!
 //! The [`define_migrations!`][crate::define_migrations] macro generates a call to
 //! [`run_migration`][crate::run_migration] for each migration, passing
-//! `include_str!("v202411201530_create_users.rs")` as the source argument. The source is
+//! `include_str!("v20241120153000_create_users.rs")` as the source argument. The source is
 //! embedded into the binary at compile time. At runtime, `run_migration` normalizes and
 //! hashes it. This means:
 //!

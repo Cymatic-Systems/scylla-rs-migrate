@@ -192,12 +192,31 @@ pub async fn bare_session_for(backend: Backend) -> Session {
 }
 
 pub async fn prepared_session_for(backend: Backend) -> (Session, String) {
-    let ks = fresh_keyspace();
     let session = bare_session_for(backend).await;
+    let ks = new_keyspace(&session).await;
     scylla_rs_migrate::metadata::setup::execute(&session, &ks, scylla_rs_migrate::METADATA_KEYSPACE)
         .await
         .expect("setup failed");
     (session, ks)
+}
+
+/// Creates a keyspace named `ks` with single-node replication.
+#[allow(dead_code)] // not every test crate uses it
+pub async fn create_keyspace(session: &Session, ks: &str) {
+    session
+        .query_unpaged(
+            format!("CREATE KEYSPACE IF NOT EXISTS {ks} WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 1}}"),
+            &[],
+        )
+        .await
+        .expect("keyspace creation failed");
+}
+
+/// Creates a keyspace with a fresh name and returns the name.
+pub async fn new_keyspace(session: &Session) -> String {
+    let ks = fresh_keyspace();
+    create_keyspace(session, &ks).await;
+    ks
 }
 
 pub fn fresh_keyspace() -> String {

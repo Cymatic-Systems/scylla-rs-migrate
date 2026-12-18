@@ -14,8 +14,8 @@
 //!
 //! That text never changes when you add a new `.rs` file to the directory. Cargo reuses the
 //! stale cached expansion and the new migration is silently absent from the binary. The
-//! migration run prints "all migrations complete" with no error; the new migration simply
-//! does not exist as far as the binary is concerned.
+//! migration run succeeds without error; the new migration simply does not exist as far as
+//! the binary is concerned.
 //!
 //! **This does not affect CI or clean builds.** `cargo clean`, any build on a fresh
 //! checkout, and builds with `CARGO_INCREMENTAL=0` will always pick up the full list.
@@ -27,9 +27,9 @@
 //!
 //! ```rust,ignore
 //! scylla_rs_migrate::define_migrations![
-//!     v202411201530_create_users,
-//!     v202411201531_add_email,
-//!     v202411201532_add_phone,  // ← new line
+//!     v20241120153000_create_users,
+//!     v20241120153100_add_email,
+//!     v20241120153200_add_phone,  // ← new line
 //! ];
 //! ```
 //!
@@ -75,5 +75,5 @@
 //! The proper fix from inside the proc macro is `proc_macro::tracked_path::path`, which
 //! registers a file or directory as a build dependency. Cargo then automatically
 //! invalidates the cached expansion when the directory changes. This API is behind the
-//! `proc_macro_tracked_env` nightly feature gate and is unavailable on stable Rust.
+//! `track_path` nightly feature gate and is unavailable on stable Rust.
 //! Until it stabilises, one of the workarounds above is necessary for discovery mode.

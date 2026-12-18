@@ -16,7 +16,7 @@
 //! `down` reverses it.
 //!
 //! ```rust,ignore
-//! // src/migrations/v202411201530_create_users.rs
+//! // src/migrations/v20241120153000_create_users.rs
 //! use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 //!
 //! pub async fn up(session: &Session) -> Result<(), MigrationError> {
@@ -63,9 +63,9 @@
 //!
 //! ### Naming convention
 //!
-//! Files should be named `v{YYYYMMDDHHMM}_{description}.rs`. The `v` prefix makes the
-//! name a valid Rust identifier without transformation. The timestamp ensures alphabetical
-//! order matches chronological order. The `scylla-rs-migrate add` command generates names
+//! Files should be named `v{YYYYMMDDHHMMSS}_{description}.rs`, with the timestamp in UTC.
+//! The `v` prefix makes the name a valid Rust identifier without transformation. The
+//! timestamp ensures alphabetical order matches chronological order. The `scylla-rs-migrate add` command generates names
 //! in this format automatically.
 //!
 //! ## 3. Register migrations
@@ -75,8 +75,8 @@
 //! ```rust,ignore
 //! // src/migrations/mod.rs
 //! scylla_rs_migrate::define_migrations![
-//!     v202411201530_create_users,
-//!     v202411201531_add_email,
+//!     v20241120153000_create_users,
+//!     v20241120153100_add_email,
 //! ];
 //! ```
 //!
@@ -118,16 +118,19 @@
 //!
 //! `migrate` will:
 //!
-//! 1. Create the `my_keyspace` keyspace and the `scylla_rs_migrate` metadata keyspace if
-//!    they do not exist.
-//! 2. Acquire a distributed CAS lock to prevent concurrent runs.
-//! 3. Verify the live schema matches the hash stored after the last run.
-//! 4. Call `migrate_all`, which runs each pending migration in order.
-//! 5. Update the stored schema hash.
-//! 6. Release the lock.
+//! - run each pending migration once, in name order, while holding a distributed lock so
+//!   that concurrent instances do not run migrations at the same time;
+//! - refuse to run if the schema was changed outside the migration system since the last
+//!   run;
+//! - switch `session` to `my_keyspace`, so migrations can use unqualified table names.
 //!
-//! The third argument (`300`) is the lock TTL in seconds. It must be positive; set it to a
-//! value comfortably larger than your longest migration.
+//! `my_keyspace` must already exist: the library never creates the application keyspace,
+//! so its replication is always your choice. The `scylla_rs_migrate` metadata keyspace is
+//! created on the first run if needed, with the same replication as `my_keyspace`.
+//!
+//! The third argument (`300`) is the lock TTL in seconds: if an instance crashes while
+//! holding the lock, others can take it after this long. It must be positive; set it to a
+//! value comfortably larger than your longest migration run.
 //!
 //! ## 5. Pre-deploy check (optional)
 //!
