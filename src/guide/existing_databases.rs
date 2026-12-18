@@ -24,7 +24,7 @@
 //! Create a migration file whose `up` function runs the dumped DDL and whose `down`
 //! function drops everything it created:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! // src/migrations/v20241210000000_initial_schema.rs
 //! use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 //!

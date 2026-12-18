@@ -46,7 +46,7 @@
 //! Add a `build.rs` at your crate root. Cargo will trigger a full rebuild whenever the
 //! directory contents change:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! // build.rs
 //! fn main() {
 //!     println!("cargo:rerun-if-changed=src/migrations");

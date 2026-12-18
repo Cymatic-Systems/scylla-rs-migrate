@@ -7,7 +7,7 @@
 //!
 //! # Quick start
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! // src/migrations/v20241120153000_create_users.rs
 //! use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 //!
@@ -25,9 +25,15 @@
 //! scylla_rs_migrate::define_migrations![v20241120153000_create_users];
 //! ```
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{migrate, MigrationError, Session};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # async fn start(session: Session) -> Result<(), MigrationError> {
 //! // at startup, before serving requests
 //! migrate(&session, "my_keyspace", 300, scylla_rs_migrate::METADATA_KEYSPACE, crate::migrations::migrate_all).await?;
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! See [`guide::getting_started`] for the complete setup including a standalone migration

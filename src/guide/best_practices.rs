@@ -15,19 +15,25 @@
 //!
 //! This is especially important for data backfills that use domain logic:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # mod auth { pub fn hash_password(plain_text: &str) -> String { plain_text.to_owned() } }
+//! # use scylla_rs_migrate::{MigrationError, Session};
 //! // BAD: calls application code (behavior changes silently if hash_password is updated)
 //! use crate::auth::hash_password;
 //!
 //! pub async fn up(session: &Session) -> Result<(), MigrationError> {
 //!     // ... loop over users and call hash_password(plain_text) ...
+//! #   Ok(())
 //! }
+//! # fn main() {}
 //! ```
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session};
 //! // GOOD: logic is inlined and frozen at the time the migration was written
 //! pub async fn up(session: &Session) -> Result<(), MigrationError> {
 //!     // ... loop over users, inline the hashing algorithm here ...
+//! #   Ok(())
 //! }
 //! ```
 //!
@@ -41,7 +47,8 @@
 //! `CREATE TABLE` statements and the third fails, the first two already exist. `down` must
 //! explicitly undo all of them, in reverse order, using `IF EXISTS` guards:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 //! pub async fn down(session: &Session) -> Result<(), MigrationError> {
 //!     execute_statements(
 //!         session,
@@ -64,13 +71,16 @@
 //! `down` undid everything `up` did; writing
 //! `up` with `IF NOT EXISTS` guards adds a second layer of safety:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{execute_statements, MigrationError, Session};
+//! # async fn up(session: &Session) -> Result<(), MigrationError> {
 //! execute_statements(
 //!     session,
 //!     "CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY);
 //!      ALTER TABLE users ADD email text",  // ALTER is not idempotent; wrap in up/down carefully
 //! )
 //! .await
+//! # }
 //! ```
 //!
 //! Note that `ALTER TABLE ... ADD COLUMN` is not idempotent; adding a column that already

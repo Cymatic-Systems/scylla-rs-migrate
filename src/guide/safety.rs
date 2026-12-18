@@ -37,7 +37,11 @@
 //! The standard pattern is to wait and retry, or to skip migration and start serving (if
 //! you can guarantee another instance will complete the run):
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use std::time::Duration;
+//! # use scylla_rs_migrate::{migrate, MigrationError, Session};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # async fn start(session: Session, keyspace: &str) -> Result<(), MigrationError> {
 //! loop {
 //!     match migrate(&session, keyspace, 300, scylla_rs_migrate::METADATA_KEYSPACE, migrations::migrate_all).await {
 //!         Ok(()) => break,
@@ -47,6 +51,9 @@
 //!         Err(e) => return Err(e),
 //!     }
 //! }
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ## Schema hash
@@ -108,7 +115,8 @@
 //! If `up` runs three `CREATE TABLE` statements and the third fails, the first two tables
 //! already exist. `down` must explicitly undo them. Write `down` defensively:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 //! pub async fn down(session: &Session) -> Result<(), MigrationError> {
 //!     execute_statements(
 //!         session,

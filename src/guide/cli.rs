@@ -48,7 +48,7 @@
 //!
 //! The generated file contains `up` and `down` stubs:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use scylla_rs_migrate::{MigrationError, Session};
 //!
 //! pub async fn up(_session: &Session) -> Result<(), MigrationError> {
@@ -266,13 +266,19 @@
 //! `pending_migrations` function alongside `migrate_all`. It returns the tags compiled into
 //! the binary that have not yet been recorded in the database, without running anything:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # async fn example(session: Session, keyspace: String) -> Result<(), MigrationError> {
 //! let pending = migrations::pending_migrations(&session, &keyspace, METADATA_KEYSPACE).await?;
 //! if pending.is_empty() {
 //!     println!("Nothing to migrate.");
 //! } else {
 //!     println!("Pending: {:?}", pending);
 //! }
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! This is useful in CI/CD pipelines for pre-deploy checks: verify what will run before
@@ -292,7 +298,11 @@
 //! derive it from environment variables via its [`clap::Args`] implementation, then call
 //! [`cli::connect`][crate::cli::connect] to open a session:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # #[cfg(feature = "cli")]
+//! # async fn example(config: scylla_rs_migrate::cli::Config, session: Session) -> Result<(), MigrationError> {
 //! use scylla_rs_migrate::cli::{Config, connect};
 //!
 //! let config = Config {
@@ -305,6 +315,9 @@
 //!     metadata_consistency: scylla_rs_migrate::MetadataConsistency::Quorum,
 //! };
 //! let session = connect(&config).await?;
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### `cli::dispatch`: entry point for a migration binary
@@ -312,13 +325,20 @@
 //! Picks `run`, `run_partial` or `rollback` based on the environment variables the CLI tool
 //! sets. This is what a binary driven by `scylla-rs-migrate run` / `rollback` should call:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # #[cfg(feature = "cli")]
+//! # async fn example(config: scylla_rs_migrate::cli::Config, session: Session) -> Result<(), MigrationError> {
 //! scylla_rs_migrate::cli::dispatch(
 //!     config,
 //!     migrations::migrate_all,
 //!     migrations::migrate_up,
 //!     migrations::migrate_down,
 //! ).await?;
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### `cli::run`: apply all pending migrations
@@ -326,16 +346,30 @@
 //! Acquires the distributed lock, runs `migrate_all`, updates the schema hash, and releases
 //! the lock. Pass the generated `migrate_all` function from your migrations module:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # #[cfg(feature = "cli")]
+//! # async fn example(config: scylla_rs_migrate::cli::Config, session: Session) -> Result<(), MigrationError> {
 //! scylla_rs_migrate::cli::run(config, migrations::migrate_all).await?;
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### `cli::run_partial`: apply the next N pending migrations
 //!
 //! Same as `run` but stops after at most `count` migrations. Pass the generated `migrate_up`:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # #[cfg(feature = "cli")]
+//! # async fn example(config: scylla_rs_migrate::cli::Config, session: Session) -> Result<(), MigrationError> {
 //! scylla_rs_migrate::cli::run_partial(config, 1, migrations::migrate_up).await?;
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### `cli::rollback`: roll back the last N applied migrations
@@ -343,8 +377,15 @@
 //! Acquires the lock, calls `migrate_down` in reverse order, updates the schema hash, and
 //! releases the lock. Pass the generated `migrate_down`:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # #[cfg(feature = "cli")]
+//! # async fn example(config: scylla_rs_migrate::cli::Config, session: Session) -> Result<(), MigrationError> {
 //! scylla_rs_migrate::cli::rollback(config, 1, migrations::migrate_down).await?;
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! [`cli::run_partial`][crate::cli::run_partial] and [`cli::rollback`][crate::cli::rollback]
@@ -360,12 +401,19 @@
 //! Returns all migrations recorded for a keyspace, sorted by name, with applied and failed
 //! counts. Does not require `Config`; pass a session directly:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # #[cfg(feature = "cli")]
+//! # async fn example(config: scylla_rs_migrate::cli::Config, session: Session) -> Result<(), MigrationError> {
 //! let report = scylla_rs_migrate::cli::status(&session, "my_keyspace", METADATA_KEYSPACE).await?;
 //! println!("{} applied, {} failed", report.applied_count, report.failed_count);
 //! for row in &report.records {
 //!     println!("  {}  {}", row.status, row.name);
 //! }
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### `cli::baseline`: record migrations as applied without running `up`

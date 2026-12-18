@@ -15,7 +15,7 @@
 //! Each migration is a `.rs` file with two async functions: `up` applies the change and
 //! `down` reverses it.
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! // src/migrations/v20241120153000_create_users.rs
 //! use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 //!
@@ -40,7 +40,8 @@
 //! each statement in order. For more complex migrations (data backfills, conditional
 //! logic, multi-step transforms) use the full Rust async context:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session};
 //! pub async fn up(session: &Session) -> Result<(), MigrationError> {
 //!     session
 //!         .query_unpaged("ALTER TABLE users ADD verified boolean", &[])
@@ -96,13 +97,14 @@
 //!
 //! Call [`migrate`][crate::migrate] once before your application begins serving requests:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
 //! use scylla::client::session_builder::SessionBuilder;
 //! use scylla_rs_migrate::{migrate, Session};
 //!
-//! mod migrations;
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! // `mod migrations;` (src/migrations/mod.rs from step 3) is declared in main.rs
 //!
-//! async fn start() -> anyhow::Result<()> {
+//! async fn start() -> Result<(), Box<dyn std::error::Error>> {
 //!     let inner = SessionBuilder::new()
 //!         .known_node("localhost:9042")
 //!         .build()
@@ -114,6 +116,7 @@
 //!     // session is ready; begin serving requests
 //!     Ok(())
 //! }
+//! # fn main() {}
 //! ```
 //!
 //! `migrate` will:
@@ -138,11 +141,17 @@
 //! list of compiled-in migration tags not yet recorded in the database, without running
 //! anything:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # use scylla_rs_migrate::{MigrationError, Session};
+//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # async fn example(session: Session) -> Result<(), MigrationError> {
 //! let pending = migrations::pending_migrations(&session, "my_keyspace", scylla_rs_migrate::METADATA_KEYSPACE).await?;
 //! if !pending.is_empty() {
 //!     println!("Migrations to apply: {:?}", pending);
 //! }
+//! # Ok(())
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! This is useful in CI/CD pipelines to verify what will run before committing to a

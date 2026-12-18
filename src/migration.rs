@@ -249,10 +249,13 @@ pub async fn run_migration<
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```rust,no_run
+/// # fn main() -> std::io::Result<()> {
 /// let source = std::fs::read_to_string("src/migrations/v20241120153000_create_users.rs")?;
 /// let checksum = scylla_rs_migrate::compute_checksum(&source);
 /// println!("{checksum}"); // 64-character lowercase hex string
+/// # Ok(())
+/// # }
 /// ```
 pub fn compute_checksum(source: &str) -> String {
     use sha2::{Digest, Sha256};
