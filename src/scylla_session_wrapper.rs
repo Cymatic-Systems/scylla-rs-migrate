@@ -8,14 +8,30 @@ use scylla::serialize::row::SerializeRow;
 use scylla::statement::batch::Batch;
 use scylla::statement::prepared::PreparedStatement;
 
+use crate::metadata::MetadataConsistency;
+
 /// Wrapper for Scylla's [`scylla::client::session::Session`] struct, adds extra logging to the execution of queries
 pub struct Session {
     inner: InnerSession,
+    metadata_consistency: MetadataConsistency,
 }
 
 impl Session {
     pub fn new(inner: InnerSession) -> Self {
-        Self { inner }
+        Self { inner, metadata_consistency: MetadataConsistency::default() }
+    }
+
+    /// Sets the consistency used for the migration metadata tables and the migration lock.
+    /// Defaults to [`MetadataConsistency::Quorum`].
+    #[must_use]
+    pub fn with_metadata_consistency(mut self, metadata_consistency: MetadataConsistency) -> Self {
+        self.metadata_consistency = metadata_consistency;
+        self
+    }
+
+    /// Returns the consistency used for the migration metadata tables and the migration lock.
+    pub fn metadata_consistency(&self) -> MetadataConsistency {
+        self.metadata_consistency
     }
 
     pub fn get_ref(&self) -> &InnerSession {

@@ -1,10 +1,11 @@
 use scylla::errors::{
-    ExecutionError, IntoRowsResultError, MaybeFirstRowError, MetadataError, NewSessionError,
-    PrepareError, RowsError, UseKeyspaceError,
+    DeserializationError, ExecutionError, IntoRowsResultError, MaybeFirstRowError, MetadataError,
+    NewSessionError, PrepareError, RowsError, UseKeyspaceError,
 };
 use thiserror::Error;
 
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum MigrationError {
     #[error(transparent)]
     QueryError(#[from] ExecutionError),
@@ -30,20 +31,26 @@ pub enum MigrationError {
     #[error(transparent)]
     MaybeFirstRowError(#[from] MaybeFirstRowError),
 
-    #[error("Error migrating: Schema does not match the expected value")]
-    SchemaMismatch,
+    #[error(transparent)]
+    DeserializationError(#[from] DeserializationError),
 
-    #[error("Error migrating: Unable to get migration table data")]
-    InvalidMigrationData,
+    #[error(
+        "Schema of keyspace '{keyspace}' does not match the version recorded by the last migration run: {}",
+        describe_differences(differences)
+    )]
+    SchemaMismatch { keyspace: String, differences: Vec<String> },
 
-    #[error("Error migrating: Unable to generate schema UUID")]
-    InvalidSchemaUuid,
+    #[error("Invalid migration metadata: {0}")]
+    InvalidMigrationData(String),
 
-    #[error("Error verifying schema: Unable to find keyspace")]
-    KeyspaceNotFound,
+    #[error("Keyspace '{0}' does not exist; create it before running migrations")]
+    KeyspaceNotFound(String),
 
-    #[error("Migration lock is held by another instance")]
-    LockNotAcquired,
+    #[error(
+        "Migration lock for keyspace '{keyspace}' is held by {}",
+        holder.as_deref().unwrap_or("another instance")
+    )]
+    LockNotAcquired { keyspace: String, holder: Option<String> },
 
     #[error("Migration lock expired or was taken over before the run finished; another instance may have run migrations concurrently")]
     LockExpired,
@@ -69,20 +76,41 @@ pub enum MigrationError {
     #[error("Migration '{0}' previously failed without a successful rollback; manual intervention is required before migrations can proceed")]
     PreviouslyFailedMigration(String),
 
-    #[error("Error serializing schema: {0}")]
-    UnableToSerializeSchema(serde_json::Error),
+    #[error(
+        "Migration '{tag}' failed and its rollback failed too, so it is recorded as FAILED and needs manual intervention. \
+         up error: {up_error}; down error: {down_error}"
+    )]
+    RollbackFailed {
+        tag: String,
+        up_error: Box<MigrationError>,
+        #[source]
+        down_error: Box<MigrationError>,
+    },
 
-    #[error("Invalid metadata keyspace name '{0}': only ASCII letters, digits, and underscores are permitted")]
-    InvalidMetadataKeyspace(String),
+    #[error("Error serializing schema: {0}")]
+    UnableToSerializeSchema(#[source] serde_json::Error),
+
+    #[error(
+        "Invalid keyspace name '{0}': use 1 to 48 lowercase ASCII letters, digits and underscores, starting with a letter"
+    )]
+    InvalidKeyspaceName(String),
 
     #[error(
         "No migration history found in '{metadata_keyspace}' for keyspace '{keyspace}', \
          but '{keyspace}' already contains tables. If it was previously migrated under a \
          different metadata keyspace, correct your configuration. To adopt an existing \
-         unmanaged schema, insert migration records manually before calling migrate."
+         schema, record its migrations with `scylla-rs-migrate baseline`."
     )]
     PotentiallyUnmanagedKeyspace { keyspace: String, metadata_keyspace: String },
 
     #[error("Metadata schema version in database ({stored}) is newer than this library supports ({supported}); upgrade the library")]
     MetadataSchemaVersionTooNew { stored: i32, supported: i32 },
+}
+
+fn describe_differences(differences: &[String]) -> String {
+    if differences.is_empty() {
+        "no stored snapshot to compare against".to_owned()
+    } else {
+        differences.join("; ")
+    }
 }

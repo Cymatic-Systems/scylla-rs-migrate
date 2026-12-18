@@ -1,7 +1,9 @@
-use chrono::Local;
-use clap::{Parser, Subcommand};
-use std::{fs, path::PathBuf, process};
-use scylla_rs_migrate::{cli, METADATA_KEYSPACE};
+use chrono::Utc;
+use clap::{Parser, Subcommand, ValueEnum};
+use scylla_rs_migrate::cli;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::{fs, process};
 
 #[derive(Parser)]
 #[command(name = "scylla-rs-migrate", version, about = "ScyllaDB / Cassandra migration tool")]
@@ -14,7 +16,7 @@ struct Cli {
 enum Command {
     /// Scaffold a new Rust migration file and register it in mod.rs (explicit mode)
     Add {
-        /// Migration name, e.g. `create_users`
+        /// Migration name, e.g. `create_users` (lowercase letters, digits and `_`)
         name: String,
         /// Directory to create the file in (default: `src/migrations`)
         #[arg(long, default_value = "src/migrations")]
@@ -22,51 +24,25 @@ enum Command {
     },
     /// Run pending migrations (requires a migration binary in the current project)
     Run {
-        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
-        uri: String,
-
-        #[arg(long, env = "SCYLLA_KEYSPACE")]
-        keyspace: String,
-
-        #[arg(long, env = "SCYLLA_USER")]
-        user: Option<String>,
-
-        #[arg(long, env = "SCYLLA_PASSWORD")]
-        password: Option<String>,
-
-        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
-        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
-        metadata_keyspace: String,
+        #[command(flatten)]
+        config: cli::Config,
 
         /// Name of the cargo binary to run (default: `migrate`)
         #[arg(long, default_value = "migrate")]
         bin: String,
 
         /// Apply at most N pending migrations instead of all. Passed to the migration binary
-        /// as SCYLLA_MIGRATE_LIMIT, which `cli::dispatch` reads.
+        /// as `SCYLLA_MIGRATE_LIMIT`, which `cli::dispatch` reads.
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Roll back the last N applied migrations (requires a migration binary in the current project)
     Rollback {
-        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
-        uri: String,
-
-        #[arg(long, env = "SCYLLA_KEYSPACE")]
-        keyspace: String,
-
-        #[arg(long, env = "SCYLLA_USER")]
-        user: Option<String>,
-
-        #[arg(long, env = "SCYLLA_PASSWORD")]
-        password: Option<String>,
-
-        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
-        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
-        metadata_keyspace: String,
+        #[command(flatten)]
+        config: cli::Config,
 
         /// Number of migrations to roll back (default: 1). Passed to the migration binary
-        /// as SCYLLA_ROLLBACK_COUNT, which `cli::dispatch` reads.
+        /// as `SCYLLA_ROLLBACK_COUNT`, which `cli::dispatch` reads.
         #[arg(long, default_value = "1")]
         count: usize,
 
@@ -76,61 +52,32 @@ enum Command {
     },
     /// Mark existing migrations as applied without running their `up` functions
     Baseline {
-        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
-        uri: String,
-
-        #[arg(long, env = "SCYLLA_KEYSPACE")]
-        keyspace: String,
-
-        #[arg(long, env = "SCYLLA_USER")]
-        user: Option<String>,
-
-        #[arg(long, env = "SCYLLA_PASSWORD")]
-        password: Option<String>,
-
-        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
-        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
-        metadata_keyspace: String,
+        #[command(flatten)]
+        config: cli::Config,
 
         /// Directory containing the migration source files (default: `src/migrations`)
         #[arg(long, default_value = "src/migrations")]
         path: PathBuf,
+
+        /// Baseline every migration up to and including this one. Required when the
+        /// directory holds more than one migration.
+        #[arg(long)]
+        to: Option<String>,
     },
     /// Show applied and failed migrations recorded in the database
     Status {
-        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
-        uri: String,
-
-        #[arg(long, env = "SCYLLA_KEYSPACE")]
-        keyspace: String,
-
-        #[arg(long, env = "SCYLLA_USER")]
-        user: Option<String>,
-
-        #[arg(long, env = "SCYLLA_PASSWORD")]
-        password: Option<String>,
-
-        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
-        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
-        metadata_keyspace: String,
+        #[command(flatten)]
+        config: cli::Config,
+    },
+    /// Accept the current schema after a change made outside the migration system
+    AcceptSchema {
+        #[command(flatten)]
+        config: cli::Config,
     },
     /// Update stored checksums for all applied migrations in a directory
     RevalidateAll {
-        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
-        uri: String,
-
-        #[arg(long, env = "SCYLLA_KEYSPACE")]
-        keyspace: String,
-
-        #[arg(long, env = "SCYLLA_USER")]
-        user: Option<String>,
-
-        #[arg(long, env = "SCYLLA_PASSWORD")]
-        password: Option<String>,
-
-        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
-        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
-        metadata_keyspace: String,
+        #[command(flatten)]
+        config: cli::Config,
 
         /// Directory containing the migration source files (default: `src/migrations`)
         #[arg(long, default_value = "src/migrations")]
@@ -138,24 +85,11 @@ enum Command {
     },
     /// Update the stored checksum for a migration whose source was intentionally changed
     Revalidate {
-        /// Name of the migration to revalidate, e.g. `v202411201530_create_users`
+        /// Name of the migration to revalidate, e.g. `v20241120153000_create_users`
         name: String,
 
-        #[arg(long, env = "SCYLLA_URI", default_value = "localhost:9042")]
-        uri: String,
-
-        #[arg(long, env = "SCYLLA_KEYSPACE")]
-        keyspace: String,
-
-        #[arg(long, env = "SCYLLA_USER")]
-        user: Option<String>,
-
-        #[arg(long, env = "SCYLLA_PASSWORD")]
-        password: Option<String>,
-
-        /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`)
-        #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
-        metadata_keyspace: String,
+        #[command(flatten)]
+        config: cli::Config,
 
         /// Directory containing the migration source files (default: `src/migrations`)
         #[arg(long, default_value = "src/migrations")]
@@ -168,30 +102,33 @@ async fn main() {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Add { name, path } => cmd_add(&name, &path),
-        Command::Run { uri, keyspace, user, password, metadata_keyspace, bin, limit } => {
-            cmd_run(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &bin, limit);
+        Command::Add { name, path } => match cmd_add(&name, &path) {
+            Ok(_) => {}
+            Err(message) => fail(&message),
+        },
+        Command::Run { config, bin, limit } => {
+            let mut cmd = binary_command(&config, &bin);
+            if let Some(n) = limit {
+                cmd.env(cli::MIGRATE_LIMIT_ENV, n.to_string());
+            }
+            run_binary(cmd, &bin);
         }
-        Command::Rollback { uri, keyspace, user, password, metadata_keyspace, count, bin } => {
-            cmd_rollback(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, count, &bin);
+        Command::Rollback { config, count, bin } => {
+            let mut cmd = binary_command(&config, &bin);
+            cmd.env(cli::ROLLBACK_COUNT_ENV, count.to_string());
+            run_binary(cmd, &bin);
         }
-        Command::RevalidateAll { uri, keyspace, user, password, metadata_keyspace, path } => {
-            cmd_revalidate_all(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
-                .await;
-        }
-        Command::Baseline { uri, keyspace, user, password, metadata_keyspace, path } => {
-            cmd_baseline(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
-                .await;
-        }
-        Command::Status { uri, keyspace, user, password, metadata_keyspace } => {
-            cmd_status(&uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace)
-                .await;
-        }
-        Command::Revalidate { name, uri, keyspace, user, password, metadata_keyspace, path } => {
-            cmd_revalidate(&name, &uri, &keyspace, user.as_deref(), password.as_deref(), &metadata_keyspace, &path)
-                .await;
-        }
+        Command::Baseline { config, path, to } => cmd_baseline(&config, &path, to.as_deref()).await,
+        Command::Status { config } => cmd_status(&config).await,
+        Command::AcceptSchema { config } => cmd_accept_schema(&config).await,
+        Command::RevalidateAll { config, path } => cmd_revalidate_all(&config, &path).await,
+        Command::Revalidate { name, config, path } => cmd_revalidate(&name, &config, &path).await,
     }
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    process::exit(1);
 }
 
 enum ModRsAction {
@@ -200,107 +137,123 @@ enum ModRsAction {
     Nothing,
 }
 
-fn cmd_add(name: &str, path: &PathBuf) {
-    fs::create_dir_all(path).unwrap_or_else(|e| {
-        eprintln!("Failed to create directory {}: {}", path.display(), e);
-        process::exit(1);
-    });
+/// Checks that `name` is usable as the descriptive part of a migration file name.
+fn validate_migration_name(name: &str) -> Result<(), String> {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid migration name '{name}': use only lowercase letters, digits and underscores"
+        ))
+    }
+}
 
-    let timestamp = Local::now().format("%Y%m%d%H%M");
-    let filename = format!("v{timestamp}_{name}.rs");
-    let file_path = path.join(&filename);
-    let stem = filename.trim_end_matches(".rs");
-    let module_name = module_name_from_stem(stem);
+/// Creates a migration file named `v{UTC timestamp}_{name}.rs` in `path` and registers it in
+/// an explicit-mode `mod.rs`. Returns the created file's path.
+///
+/// Never overwrites an existing file, and leaves the filesystem untouched on error.
+fn cmd_add(name: &str, path: &Path) -> Result<PathBuf, String> {
+    validate_migration_name(name)?;
+    fs::create_dir_all(path).map_err(|e| format!("Failed to create directory {}: {e}", path.display()))?;
+
+    let timestamp = Utc::now().format("%Y%m%d%H%M%S");
+    let stem = format!("v{timestamp}_{name}");
+    let file_path = path.join(format!("{stem}.rs"));
+    let module_name = module_name_from_stem(&stem);
     let mod_rs_path = path.join("mod.rs");
 
-    // Determine what to do with mod.rs (and validate for duplicates) BEFORE writing
-    // the migration file so that an error leaves the filesystem untouched.
     let mod_rs_action = if mod_rs_path.exists() {
-        let content = fs::read_to_string(&mod_rs_path).unwrap_or_else(|e| {
-            eprintln!("Failed to read {}: {}", mod_rs_path.display(), e);
-            process::exit(1);
-        });
+        let content = fs::read_to_string(&mod_rs_path)
+            .map_err(|e| format!("Failed to read {}: {e}", mod_rs_path.display()))?;
         match update_explicit_mod_rs(&content, &module_name) {
             Ok(updated) => ModRsAction::Update(updated),
             Err(ModRsUpdateError::DiscoveryMode) => ModRsAction::PrintDiscoveryNote,
             Err(ModRsUpdateError::NoInvocation) => ModRsAction::Nothing,
-            Err(e) => {
-                eprintln!("Failed to update {}: {}", mod_rs_path.display(), e);
-                process::exit(1);
-            }
+            Err(e) => return Err(format!("Failed to update {}: {e}", mod_rs_path.display())),
         }
     } else {
         ModRsAction::Nothing
     };
 
-    let template = format!(
-        r#"use scylla_rs_migrate::{{MigrationError, Session}};
+    let template = r"use scylla_rs_migrate::{MigrationError, Session};
 
-pub async fn up(_session: &Session) -> Result<(), MigrationError> {{
+pub async fn up(_session: &Session) -> Result<(), MigrationError> {
     Ok(())
-}}
+}
 
-pub async fn down(_session: &Session) -> Result<(), MigrationError> {{
+pub async fn down(_session: &Session) -> Result<(), MigrationError> {
     Ok(())
-}}
-"#
-    );
+}
+";
 
-    fs::write(&file_path, &template).unwrap_or_else(|e| {
-        eprintln!("Failed to write {}: {}", file_path.display(), e);
-        process::exit(1);
-    });
-
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file_path)
+        .map_err(|e| format!("Failed to create {}: {e}", file_path.display()))?;
+    file.write_all(template.as_bytes())
+        .map_err(|e| format!("Failed to write {}: {e}", file_path.display()))?;
     println!("Created {}", file_path.display());
 
     match mod_rs_action {
         ModRsAction::Update(updated) => {
-            fs::write(&mod_rs_path, updated).unwrap_or_else(|e| {
-                eprintln!("Failed to write {}: {}", mod_rs_path.display(), e);
-                process::exit(1);
-            });
-            println!("Updated {} (added {})", mod_rs_path.display(), module_name);
+            fs::write(&mod_rs_path, updated)
+                .map_err(|e| format!("Failed to write {}: {e}", mod_rs_path.display()))?;
+            println!("Updated {} (added {module_name})", mod_rs_path.display());
         }
-        ModRsAction::PrintDiscoveryNote => {
-            println!(
-                "Note: {} uses discovery mode; {} will be picked up on the next clean build",
-                mod_rs_path.display(),
-                filename
-            );
-        }
+        ModRsAction::PrintDiscoveryNote => println!(
+            "Note: {} uses discovery mode; {stem}.rs will be picked up on the next clean build",
+            mod_rs_path.display()
+        ),
         ModRsAction::Nothing => {}
+    }
+    Ok(file_path)
+}
+
+/// Builds `cargo run --bin {bin}` with the connection settings passed as the environment
+/// variables `cli::Config` reads.
+fn binary_command(config: &cli::Config, bin: &str) -> process::Command {
+    let mut cmd = process::Command::new("cargo");
+    cmd.args(["run", "--bin", bin, "--"]);
+    cmd.env("SCYLLA_URI", &config.uri);
+    cmd.env("SCYLLA_KEYSPACE", &config.keyspace);
+    cmd.env("SCYLLA_METADATA_KEYSPACE", &config.metadata_keyspace);
+    cmd.env("SCYLLA_LOCK_TIMEOUT_SECS", config.lock_timeout_secs.to_string());
+    if let Some(level) = config.metadata_consistency.to_possible_value() {
+        cmd.env("SCYLLA_METADATA_CONSISTENCY", level.get_name());
+    }
+    if let Some(u) = &config.user {
+        cmd.env("SCYLLA_USER", u);
+    }
+    if let Some(p) = &config.password {
+        cmd.env("SCYLLA_PASSWORD", p);
+    }
+    cmd
+}
+
+fn run_binary(mut cmd: process::Command, bin: &str) {
+    let status = cmd.status().unwrap_or_else(|e| {
+        fail(&format!(
+            "Failed to run `cargo run --bin {bin}`: {e}\n\
+             Make sure your project has a binary named `{bin}` that calls scylla_rs_migrate::cli::dispatch()"
+        ))
+    });
+    if !status.success() {
+        process::exit(status.code().unwrap_or(1));
     }
 }
 
-async fn connect_session(
-    uri: &str,
-    keyspace: &str,
-    user: Option<&str>,
-    password: Option<&str>,
-    metadata_keyspace: &str,
-) -> scylla_rs_migrate::Session {
-    let config = cli::Config {
-        uri: uri.to_owned(),
-        keyspace: keyspace.to_owned(),
-        user: user.map(str::to_owned),
-        password: password.map(str::to_owned),
-        lock_timeout_secs: 300,
-        metadata_keyspace: metadata_keyspace.to_owned(),
-    };
-    cli::connect(&config).await.unwrap_or_else(|e| {
-        eprintln!("Failed to connect to {uri}: {e}");
-        process::exit(1);
-    })
+async fn connect_session(config: &cli::Config) -> scylla_rs_migrate::Session {
+    cli::connect(config)
+        .await
+        .unwrap_or_else(|e| fail(&format!("Failed to connect to {}: {e}", config.uri)))
 }
 
-fn read_migration_entries(path: &PathBuf) -> Vec<(String, std::path::PathBuf)> {
-    let mut entries: Vec<(String, std::path::PathBuf)> = fs::read_dir(path)
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to read directory {}: {e}", path.display());
-            process::exit(1);
-        })
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+fn read_migration_entries(path: &Path) -> Vec<(String, PathBuf)> {
+    let mut entries: Vec<(String, PathBuf)> = fs::read_dir(path)
+        .unwrap_or_else(|e| fail(&format!("Failed to read directory {}: {e}", path.display())))
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
             if name == "mod.rs" || name == "lib.rs" || name == "main.rs" {
@@ -394,13 +347,13 @@ fn update_explicit_mod_rs(content: &str, new_module: &str) -> Result<String, Mod
         return Err(ModRsUpdateError::DiscoveryMode);
     }
 
-    use syn::parse::Parser;
-    let existing =
-        syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated
-            .parse2(tokens)
-            .map_err(|e| ModRsUpdateError::ParseArguments(e.to_string()))?;
+    let existing = syn::parse::Parser::parse2(
+        syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated,
+        tokens,
+    )
+    .map_err(|e| ModRsUpdateError::ParseArguments(e.to_string()))?;
 
-    let mut idents: Vec<String> = existing.iter().map(|i| i.to_string()).collect();
+    let mut idents: Vec<String> = existing.iter().map(ToString::to_string).collect();
 
     if idents.iter().any(|s| s == new_module) {
         return Err(ModRsUpdateError::AlreadyPresent(new_module.to_owned()));
@@ -424,48 +377,59 @@ fn render_explicit_mod_rs(idents: &[String]) -> String {
     out
 }
 
-async fn cmd_baseline(
-    uri: &str,
-    keyspace: &str,
-    user: Option<&str>,
-    password: Option<&str>,
-    metadata_keyspace: &str,
-    path: &PathBuf,
-) {
-    let session = connect_session(uri, keyspace, user, password, metadata_keyspace).await;
+/// Picks the migrations `baseline` records: every entry up to and including `to`.
+///
+/// Without `to`, only a directory holding a single migration is accepted, so that
+/// baselining never silently marks newer, unapplied migrations as applied.
+fn select_baseline_entries(
+    entries: Vec<(String, PathBuf)>,
+    to: Option<&str>,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    match to {
+        Some(to) => {
+            let Some(position) = entries.iter().position(|(tag, _)| tag == to) else {
+                return Err(format!("no migration named '{to}' found"));
+            };
+            let mut entries = entries;
+            entries.truncate(position + 1);
+            Ok(entries)
+        }
+        None if entries.len() > 1 => Err(format!(
+            "found {} migrations; pass --to <name> to choose the last one that already matches the database \
+             (the latest is '{}')",
+            entries.len(),
+            entries.last().map_or("", |(tag, _)| tag.as_str())
+        )),
+        None => Ok(entries),
+    }
+}
 
-    scylla_rs_migrate::metadata::setup::execute(&session, keyspace, metadata_keyspace)
-        .await
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to set up metadata tables: {e}");
-            process::exit(1);
-        });
-
+async fn cmd_baseline(config: &cli::Config, path: &Path, to: Option<&str>) {
     let entries = read_migration_entries(path);
-
     if entries.is_empty() {
         println!("No migration files found in {}.", path.display());
         return;
     }
+    let entries = select_baseline_entries(entries, to).unwrap_or_else(|message| fail(&message));
+
+    let session = connect_session(config).await;
+    let (keyspace, metadata_keyspace) = (config.keyspace.as_str(), config.metadata_keyspace.as_str());
+    scylla_rs_migrate::metadata::setup::execute(&session, keyspace, metadata_keyspace)
+        .await
+        .unwrap_or_else(|e| fail(&format!("Failed to set up metadata tables: {e}")));
 
     let mut baselined = 0usize;
     let mut skipped = 0usize;
 
     for (tag, file_path) in &entries {
-        let source = fs::read_to_string(file_path).unwrap_or_else(|e| {
-            eprintln!("Failed to read {}: {e}", file_path.display());
-            process::exit(1);
-        });
+        let source = fs::read_to_string(file_path)
+            .unwrap_or_else(|e| fail(&format!("Failed to read {}: {e}", file_path.display())));
 
-        let already_recorded = scylla_rs_migrate::metadata::common::fetch_migration_state(
-            &session, keyspace, metadata_keyspace, tag,
-        )
-        .await
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to query state for '{tag}': {e}");
-            process::exit(1);
-        })
-        .is_some();
+        let already_recorded =
+            scylla_rs_migrate::metadata::common::fetch_migration_state(&session, keyspace, metadata_keyspace, tag)
+                .await
+                .unwrap_or_else(|e| fail(&format!("Failed to query state for '{tag}': {e}")))
+                .is_some();
 
         if already_recorded {
             println!("  SKIPPED    {tag}  (already recorded)");
@@ -475,10 +439,7 @@ async fn cmd_baseline(
 
         scylla_rs_migrate::baseline_migration(&session, keyspace, metadata_keyspace, tag, &source)
             .await
-            .unwrap_or_else(|e| {
-                eprintln!("Failed to baseline '{tag}': {e}");
-                process::exit(1);
-            });
+            .unwrap_or_else(|e| fail(&format!("Failed to baseline '{tag}': {e}")));
 
         println!("  BASELINED  {tag}");
         baselined += 1;
@@ -487,47 +448,34 @@ async fn cmd_baseline(
     println!("\n{baselined} baselined, {skipped} skipped.");
 }
 
-async fn cmd_status(
-    uri: &str,
-    keyspace: &str,
-    user: Option<&str>,
-    password: Option<&str>,
-    metadata_keyspace: &str,
-) {
-    let session = connect_session(uri, keyspace, user, password, metadata_keyspace).await;
+async fn cmd_status(config: &cli::Config) {
+    let session = connect_session(config).await;
+    let (keyspace, metadata_keyspace) = (config.keyspace.as_str(), config.metadata_keyspace.as_str());
 
     let prepared = session
-        .prepare(format!(
-            "SELECT name, status, applied_at FROM {metadata_keyspace}.migrations WHERE ks = ?"
-        ))
+        .prepare(format!("SELECT name, status, applied_at FROM {metadata_keyspace}.migrations WHERE ks = ?"))
         .await
         .unwrap_or_else(|e| {
-            eprintln!("Failed to prepare status query: {e}");
-            eprintln!("Has `migrate` been run at least once against this keyspace?");
-            process::exit(1);
+            fail(&format!(
+                "Failed to prepare status query: {e}\nHas `migrate` been run at least once against this keyspace?"
+            ))
         });
 
     let result = session
         .execute(&prepared, (keyspace,))
         .await
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to query migration records: {e}");
-            process::exit(1);
-        });
+        .unwrap_or_else(|e| fail(&format!("Failed to query migration records: {e}")));
 
-    let rows_result = result.into_rows_result().unwrap_or_else(|e| {
-        eprintln!("Failed to read query results: {e}");
-        process::exit(1);
-    });
+    let rows_result = result
+        .into_rows_result()
+        .unwrap_or_else(|e| fail(&format!("Failed to read query results: {e}")));
 
-    let mut records: Vec<(String, String, Option<chrono::DateTime<chrono::Utc>>)> = rows_result
-        .rows::<(String, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>()
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to deserialize migration records: {e}");
-            process::exit(1);
-        })
-        .filter_map(|r| r.ok())
-        .map(|(name, status, applied_at)| {
+    let mut records: Vec<(String, String, Option<chrono::DateTime<Utc>>)> = rows_result
+        .rows::<(String, Option<String>, Option<chrono::DateTime<Utc>>)>()
+        .unwrap_or_else(|e| fail(&format!("Failed to deserialize migration records: {e}")))
+        .map(|row| {
+            let (name, status, applied_at) =
+                row.unwrap_or_else(|e| fail(&format!("Failed to deserialize a migration record: {e}")));
             (name, status.unwrap_or_else(|| "UNKNOWN".to_owned()), applied_at)
         })
         .collect();
@@ -537,7 +485,6 @@ async fn cmd_status(
         return;
     }
 
-    // Rows come back in clustering key (name) order, but sort explicitly for safety.
     records.sort_by(|a, b| a.0.cmp(&b.0));
 
     let applied_count = records.iter().filter(|(_, s, _)| s == "APPLIED").count();
@@ -546,9 +493,7 @@ async fn cmd_status(
     println!("Migrations for keyspace '{keyspace}' (metadata: {metadata_keyspace}):\n");
 
     for (name, status, applied_at) in &records {
-        let ts = applied_at
-            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-            .unwrap_or_else(|| "-".to_owned());
+        let ts = applied_at.map_or_else(|| "-".to_owned(), |dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string());
         println!("  {status:<10}  {name:<52}  {ts}");
     }
 
@@ -559,93 +504,45 @@ async fn cmd_status(
     }
 }
 
-fn cmd_run(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>, metadata_keyspace: &str, bin: &str, limit: Option<usize>) {
-    let mut cmd = process::Command::new("cargo");
-    cmd.args(["run", "--bin", bin, "--"]);
+async fn cmd_accept_schema(config: &cli::Config) {
+    let session = connect_session(config).await;
+    let differences = scylla_rs_migrate::accept_current_schema(
+        &session,
+        &config.keyspace,
+        config.lock_timeout_secs,
+        &config.metadata_keyspace,
+    )
+    .await
+    .unwrap_or_else(|e| fail(&format!("Failed to accept the current schema: {e}")));
 
-    cmd.env("SCYLLA_URI", uri);
-    cmd.env("SCYLLA_KEYSPACE", keyspace);
-    cmd.env("SCYLLA_METADATA_KEYSPACE", metadata_keyspace);
-
-    if let Some(u) = user {
-        cmd.env("SCYLLA_USER", u);
-    }
-    if let Some(p) = password {
-        cmd.env("SCYLLA_PASSWORD", p);
-    }
-    if let Some(n) = limit {
-        cmd.env(cli::MIGRATE_LIMIT_ENV, n.to_string());
-    }
-
-    let status = cmd.status().unwrap_or_else(|e| {
-        eprintln!("Failed to run `cargo run --bin {bin}`: {e}");
-        eprintln!(
-            "Make sure your project has a binary named `{bin}` that calls scylla_rs_migrate::cli::dispatch()"
-        );
-        process::exit(1);
-    });
-
-    if !status.success() {
-        process::exit(status.code().unwrap_or(1));
+    if differences.is_empty() {
+        println!("Schema of keyspace '{}' already matches the stored version.", config.keyspace);
+    } else {
+        println!("Accepted the current schema of keyspace '{}':", config.keyspace);
+        for difference in &differences {
+            println!("  {difference}");
+        }
     }
 }
 
-fn cmd_rollback(uri: &str, keyspace: &str, user: Option<&str>, password: Option<&str>, metadata_keyspace: &str, count: usize, bin: &str) {
-    let mut cmd = process::Command::new("cargo");
-    cmd.args(["run", "--bin", bin, "--"]);
-
-    cmd.env("SCYLLA_URI", uri);
-    cmd.env("SCYLLA_KEYSPACE", keyspace);
-    cmd.env("SCYLLA_METADATA_KEYSPACE", metadata_keyspace);
-    cmd.env(cli::ROLLBACK_COUNT_ENV, count.to_string());
-
-    if let Some(u) = user {
-        cmd.env("SCYLLA_USER", u);
-    }
-    if let Some(p) = password {
-        cmd.env("SCYLLA_PASSWORD", p);
-    }
-
-    let status = cmd.status().unwrap_or_else(|e| {
-        eprintln!("Failed to run `cargo run --bin {bin}`: {e}");
-        eprintln!(
-            "Make sure your project has a binary named `{bin}` that calls scylla_rs_migrate::cli::dispatch()"
-        );
-        process::exit(1);
-    });
-
-    if !status.success() {
-        process::exit(status.code().unwrap_or(1));
-    }
-}
-
-async fn cmd_revalidate_all(
-    uri: &str,
-    keyspace: &str,
-    user: Option<&str>,
-    password: Option<&str>,
-    metadata_keyspace: &str,
-    path: &PathBuf,
-) {
-    let session = connect_session(uri, keyspace, user, password, metadata_keyspace).await;
-
+async fn cmd_revalidate_all(config: &cli::Config, path: &Path) {
     let entries = read_migration_entries(path);
-
     if entries.is_empty() {
         println!("No migration files found in {}.", path.display());
         return;
     }
 
+    let session = connect_session(config).await;
     let mut revalidated = 0usize;
     let mut skipped = 0usize;
 
     for (tag, file_path) in &entries {
-        let source = fs::read_to_string(file_path).unwrap_or_else(|e| {
-            eprintln!("Failed to read {}: {e}", file_path.display());
-            process::exit(1);
-        });
+        let source = fs::read_to_string(file_path)
+            .unwrap_or_else(|e| fail(&format!("Failed to read {}: {e}", file_path.display())));
 
-        match scylla_rs_migrate::revalidate_migration(&session, keyspace, metadata_keyspace, &tag, &source).await {
+        match scylla_rs_migrate::revalidate_migration(&session, &config.keyspace, &config.metadata_keyspace, tag, &source)
+            .await
+        {
             Ok(()) => {
                 println!("  REVALIDATED  {tag}");
                 revalidated += 1;
@@ -654,41 +551,24 @@ async fn cmd_revalidate_all(
                 println!("  SKIPPED      {tag}  (not yet applied)");
                 skipped += 1;
             }
-            Err(e) => {
-                eprintln!("Failed to revalidate '{tag}': {e}");
-                process::exit(1);
-            }
+            Err(e) => fail(&format!("Failed to revalidate '{tag}': {e}")),
         }
     }
 
     println!("\n{revalidated} revalidated, {skipped} skipped.");
 }
 
-async fn cmd_revalidate(
-    name: &str,
-    uri: &str,
-    keyspace: &str,
-    user: Option<&str>,
-    password: Option<&str>,
-    metadata_keyspace: &str,
-    path: &PathBuf,
-) {
+async fn cmd_revalidate(name: &str, config: &cli::Config, path: &Path) {
     let file_path = path.join(format!("{name}.rs"));
-    let source = fs::read_to_string(&file_path).unwrap_or_else(|e| {
-        eprintln!("Failed to read {}: {}", file_path.display(), e);
-        process::exit(1);
-    });
+    let source = fs::read_to_string(&file_path)
+        .unwrap_or_else(|e| fail(&format!("Failed to read {}: {e}", file_path.display())));
 
-    let session = connect_session(uri, keyspace, user, password, metadata_keyspace).await;
-
-    scylla_rs_migrate::revalidate_migration(&session, keyspace, metadata_keyspace, name, &source)
+    let session = connect_session(config).await;
+    scylla_rs_migrate::revalidate_migration(&session, &config.keyspace, &config.metadata_keyspace, name, &source)
         .await
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to revalidate '{name}': {e}");
-            process::exit(1);
-        });
+        .unwrap_or_else(|e| fail(&format!("Failed to revalidate '{name}': {e}")));
 
-    println!("Revalidated checksum for '{name}' in keyspace '{keyspace}'");
+    println!("Revalidated checksum for '{name}' in keyspace '{}'", config.keyspace);
 }
 
 #[cfg(test)]
@@ -739,12 +619,14 @@ mod tests {
 
     #[test]
     fn renders_canonical_multiline_format() {
-        // Given / When
+        // Given
         let idents = vec![
             "v202411201530_create_foo".to_owned(),
             "v202411201531_create_bar".to_owned(),
             "v202411201532_create_baz".to_owned(),
         ];
+
+        // When
         let rendered = render_explicit_mod_rs(&idents);
 
         // Then
@@ -804,7 +686,7 @@ mod tests {
 
     #[test]
     fn errors_on_malformed_arguments() {
-        // Given: token stream contains a non-identifier token
+        // Given
         let content = "scylla_rs_migrate::define_migrations![v202411201530_create_users v202411201531_add_email];\n";
 
         // When
@@ -816,20 +698,38 @@ mod tests {
 
     #[test]
     fn module_name_from_stem_prefixes_digit_start() {
-        // Given / When / Then
-        assert_eq!(module_name_from_stem("20241120_create_users"), "_20241120_create_users");
+        // Given
+        let stem = "20241120_create_users";
+
+        // When
+        let module_name = module_name_from_stem(stem);
+
+        // Then
+        assert_eq!(module_name, "_20241120_create_users");
     }
 
     #[test]
     fn module_name_from_stem_replaces_hyphens() {
-        // Given / When / Then
-        assert_eq!(module_name_from_stem("v202411201530-create-users"), "v202411201530_create_users");
+        // Given
+        let stem = "v202411201530-create-users";
+
+        // When
+        let module_name = module_name_from_stem(stem);
+
+        // Then
+        assert_eq!(module_name, "v202411201530_create_users");
     }
 
     #[test]
     fn module_name_from_stem_leaves_valid_ident_unchanged() {
-        // Given / When / Then
-        assert_eq!(module_name_from_stem("v202411201530_create_users"), "v202411201530_create_users");
+        // Given
+        let stem = "v202411201530_create_users";
+
+        // When
+        let module_name = module_name_from_stem(stem);
+
+        // Then
+        assert_eq!(module_name, "v202411201530_create_users");
     }
 
     #[test]
@@ -838,15 +738,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
 
         // When
-        cmd_add("create_users", &dir.path().to_path_buf());
+        cmd_add("create_users", dir.path()).expect("migration created");
 
         // Then
         let files: Vec<_> = fs::read_dir(dir.path())
             .expect("read_dir failed")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| {
                 let name = e.file_name().into_string().unwrap_or_default();
-                name.ends_with("_create_users.rs") && name.starts_with('v')
+                name.ends_with("_create_users.rs") && name.starts_with('v') && name.len() == "v20241120153000_create_users.rs".len()
             })
             .collect();
         assert_eq!(files.len(), 1, "expected exactly one migration file");
@@ -863,7 +763,7 @@ mod tests {
         fs::write(&mod_rs, "scylla_rs_migrate::define_migrations![];\n").expect("write failed");
 
         // When
-        cmd_add("create_users", &dir.path().to_path_buf());
+        cmd_add("create_users", dir.path()).expect("migration created");
 
         // Then
         let content = fs::read_to_string(&mod_rs).expect("read failed");
@@ -879,7 +779,7 @@ mod tests {
         fs::write(&mod_rs, original).expect("write failed");
 
         // When
-        cmd_add("create_users", &dir.path().to_path_buf());
+        cmd_add("create_users", dir.path()).expect("migration created");
 
         // Then
         let content = fs::read_to_string(&mod_rs).expect("read failed");
@@ -892,7 +792,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
 
         // When
-        cmd_add("create_users", &dir.path().to_path_buf());
+        cmd_add("create_users", dir.path()).expect("migration created");
 
         // Then
         assert!(!dir.path().join("mod.rs").exists(), "mod.rs should not be created when absent");
@@ -907,7 +807,7 @@ mod tests {
         fs::write(&mod_rs, original).expect("write failed");
 
         // When
-        cmd_add("create_users", &dir.path().to_path_buf());
+        cmd_add("create_users", dir.path()).expect("migration created");
 
         // Then
         let content = fs::read_to_string(&mod_rs).expect("read failed");
@@ -920,7 +820,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
 
         // When
-        let entries = read_migration_entries(&dir.path().to_path_buf());
+        let entries = read_migration_entries(dir.path());
 
         // Then
         assert!(entries.is_empty());
@@ -935,7 +835,7 @@ mod tests {
         fs::write(dir.path().join("v002_b.rs"), "").expect("write failed");
 
         // When
-        let entries = read_migration_entries(&dir.path().to_path_buf());
+        let entries = read_migration_entries(dir.path());
 
         // Then
         let tags: Vec<_> = entries.iter().map(|(t, _)| t.as_str()).collect();
@@ -952,7 +852,7 @@ mod tests {
         fs::write(dir.path().join("v001_keep.rs"), "").expect("write failed");
 
         // When
-        let entries = read_migration_entries(&dir.path().to_path_buf());
+        let entries = read_migration_entries(dir.path());
 
         // Then
         assert_eq!(entries.len(), 1);
@@ -968,10 +868,115 @@ mod tests {
         fs::write(dir.path().join("readme.txt"), "").expect("write failed");
 
         // When
-        let entries = read_migration_entries(&dir.path().to_path_buf());
+        let entries = read_migration_entries(dir.path());
 
         // Then
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, "v001_migrate");
+    }
+
+    #[test]
+    fn cmd_add_rejects_invalid_names_without_touching_the_filesystem() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let names = ["", "CreateUsers", "create-users", "create users", "../escape", "café"];
+
+        // When
+        let results: Vec<_> = names.iter().map(|name| cmd_add(name, dir.path())).collect();
+
+        // Then
+        assert!(results.iter().all(Result::is_err), "{results:?}");
+        assert_eq!(fs::read_dir(dir.path()).expect("read_dir failed").count(), 0);
+    }
+
+    #[test]
+    fn cmd_add_never_overwrites_an_existing_file() {
+        // Given
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let first = cmd_add("create_users", dir.path()).expect("migration created");
+        fs::write(&first, "edited").expect("write failed");
+
+        // When
+        let second = cmd_add("create_users", dir.path());
+
+        // Then
+        assert!(second.is_err() || second.as_ref().is_ok_and(|p| *p != first));
+        assert_eq!(fs::read_to_string(&first).expect("read failed"), "edited");
+    }
+
+    fn baseline_entries(tags: &[&str]) -> Vec<(String, PathBuf)> {
+        tags.iter().map(|t| ((*t).to_owned(), PathBuf::from(format!("{t}.rs")))).collect()
+    }
+
+    fn tags(entries: &[(String, PathBuf)]) -> Vec<&str> {
+        entries.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    #[test]
+    fn baseline_selects_entries_up_to_and_including_target() {
+        // Given
+        let entries = baseline_entries(&["v1_a", "v2_b", "v3_c"]);
+
+        // When
+        let selected = select_baseline_entries(entries, Some("v2_b")).expect("valid target");
+
+        // Then
+        assert_eq!(tags(&selected), ["v1_a", "v2_b"]);
+    }
+
+    #[test]
+    fn baseline_rejects_unknown_target() {
+        // Given
+        let entries = baseline_entries(&["v1_a", "v2_b"]);
+
+        // When
+        let result = select_baseline_entries(entries, Some("v9_z"));
+
+        // Then
+        assert!(matches!(result, Err(message) if message.contains("v9_z")));
+    }
+
+    #[test]
+    fn baseline_requires_target_for_several_migrations() {
+        // Given
+        let entries = baseline_entries(&["v1_a", "v2_b"]);
+
+        // When
+        let result = select_baseline_entries(entries, None);
+
+        // Then
+        assert!(matches!(result, Err(message) if message.contains("--to") && message.contains("v2_b")));
+    }
+
+    #[test]
+    fn baseline_accepts_single_migration_without_target() {
+        // Given
+        let entries = baseline_entries(&["v1_a"]);
+
+        // When
+        let selected = select_baseline_entries(entries, None).expect("single migration");
+
+        // Then
+        assert_eq!(tags(&selected), ["v1_a"]);
+    }
+
+    #[test]
+    fn connection_flags_are_shared_by_every_database_subcommand() {
+        // Given
+        let commands = ["run", "rollback", "baseline", "status", "accept-schema", "revalidate-all"];
+
+        // When
+        let parsed: Vec<_> = commands
+            .iter()
+            .map(|c| {
+                Cli::try_parse_from([
+                    "scylla-rs-migrate", c, "--keyspace", "app", "--metadata-consistency", "local-quorum",
+                    "--lock-timeout-secs", "60",
+                ])
+            })
+            .collect();
+
+        // Then
+        assert!(parsed.iter().all(Result::is_ok), "{:?}", parsed.iter().filter_map(|r| r.as_ref().err()).collect::<Vec<_>>());
     }
 }

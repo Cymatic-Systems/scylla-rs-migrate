@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use crate::metadata;
+use crate::metadata::common::with_metadata_consistency;
 use crate::metadata::migration_errors::MigrationError;
+use crate::metadata::schema_utils;
 use crate::scylla_session_wrapper::Session;
-use scylla::statement::Statement;
 
 /// Current version of the library's own metadata schema.
 ///
@@ -9,21 +12,30 @@ use scylla::statement::Statement;
 /// column or table is added to the metadata keyspace.
 const METADATA_SCHEMA_VERSION: i32 = 1;
 
-/// Creates the metadata keyspace, the user `keyspace`, and all required tracking tables,
-/// then upgrades the library's own metadata schema if it is behind the current version.
+/// Prepares the metadata keyspace and tables for managing `keyspace`, and switches `session`
+/// to `keyspace`.
+///
+/// `keyspace` must already exist: the library never creates the application keyspace, so
+/// its replication is always chosen deliberately. If `metadata_keyspace` does not exist, it
+/// is created with the same replication as `keyspace` (and, on ScyllaDB, with tablets
+/// disabled, because the migration lock needs lightweight transactions); create it
+/// beforehand to choose different settings.
 ///
 /// Idempotent: safe to call on an already-initialized database.
 ///
 /// # Errors
 ///
-/// Returns `Err` if any keyspace or table creation query fails.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid name, `Err(KeyspaceNotFound)` if
+/// `keyspace` does not exist, or `Err` if any keyspace or table creation query fails.
 pub async fn execute(
     session: &Session,
     keyspace: &str,
     metadata_keyspace: &str,
 ) -> Result<(), MigrationError> {
-    create_keyspace(session, keyspace).await?;
-    create_keyspace(session, metadata_keyspace).await?;
+    metadata::validate_keyspaces(keyspace, metadata_keyspace)?;
+
+    let replication = schema_utils::query_keyspace_replication(session, keyspace).await?;
+    create_metadata_keyspace(session, metadata_keyspace, &replication).await?;
 
     session.use_keyspace(keyspace, false).await?;
 
@@ -80,7 +92,9 @@ async fn apply_metadata_schema_step(
 ) -> Result<(), MigrationError> {
     match version {
         1 => Ok(()), // Initial schema: CREATE TABLE IF NOT EXISTS handles everything.
-        _ => Ok(()),
+        _ => Err(MigrationError::InvalidMigrationData(format!(
+            "no upgrade step defined for metadata schema version {version}"
+        ))),
     }
 }
 
@@ -88,20 +102,20 @@ async fn read_metadata_schema_version(
     session: &Session,
     metadata_keyspace: &str,
 ) -> Result<i32, MigrationError> {
-    let mut prepared = session
+    let prepared = session
         .prepare(format!(
             "SELECT scylla_rs_migrate_metadata_version FROM {metadata_keyspace}.library_version
              WHERE singleton = true"
         ))
         .await?;
-    prepared.set_consistency(crate::metadata::METADATA_CONSISTENCY);
+    let prepared = with_metadata_consistency(session, prepared);
 
     let result = session.execute(&prepared, ()).await?;
     let row = result
         .into_rows_result()?
         .maybe_first_row::<(i32,)>()?;
 
-    Ok(row.map(|(v,)| v).unwrap_or(0))
+    Ok(row.map_or(0, |(v,)| v))
 }
 
 async fn write_metadata_schema_version(
@@ -109,13 +123,13 @@ async fn write_metadata_schema_version(
     metadata_keyspace: &str,
     version: i32,
 ) -> Result<(), MigrationError> {
-    let mut prepared = session
+    let prepared = session
         .prepare(format!(
             "UPDATE {metadata_keyspace}.library_version
              SET scylla_rs_migrate_metadata_version = ? WHERE singleton = true"
         ))
         .await?;
-    prepared.set_consistency(crate::metadata::METADATA_CONSISTENCY);
+    let prepared = with_metadata_consistency(session, prepared);
 
     session.execute(&prepared, (version,)).await?;
     Ok(())
@@ -152,11 +166,12 @@ async fn create_migrations_metadata_table(
         .query_unpaged(
             format!(
                 "CREATE TABLE IF NOT EXISTS {metadata_keyspace}.migrations_metadata (
-                    ks             text,
-                    schema_version uuid,
-                    locked_by      uuid,
-                    locked_by_host text,
-                    locked_at      timestamp,
+                    ks              text,
+                    schema_version  uuid,
+                    schema_snapshot text,
+                    locked_by       uuid,
+                    locked_by_host  text,
+                    locked_at       timestamp,
                     PRIMARY KEY (ks)
                 );"
             ),
@@ -183,13 +198,15 @@ async fn create_library_version_table(
         .await?;
 
     // Seed at version 0; upgrade_metadata_schema will advance it to METADATA_SCHEMA_VERSION.
-    let mut seed = Statement::new(format!(
-        "INSERT INTO {metadata_keyspace}.library_version
-         (singleton, scylla_rs_migrate_metadata_version)
-         VALUES (true, 0) IF NOT EXISTS"
-    ));
-    seed.set_consistency(crate::metadata::METADATA_CONSISTENCY);
-    session.query_unpaged(seed, ()).await?;
+    let seed = session
+        .prepare(format!(
+            "INSERT INTO {metadata_keyspace}.library_version
+             (singleton, scylla_rs_migrate_metadata_version)
+             VALUES (true, 0) IF NOT EXISTS"
+        ))
+        .await?;
+    let seed = with_metadata_consistency(session, seed);
+    session.execute(&seed, ()).await?;
 
     Ok(())
 }
@@ -199,30 +216,87 @@ async fn seed_keyspace_metadata(
     keyspace: &str,
     metadata_keyspace: &str,
 ) -> Result<(), MigrationError> {
-    let mut seed = session
+    let seed = session
         .prepare(format!(
-            "INSERT INTO {metadata_keyspace}.migrations_metadata (ks, schema_version)
-             VALUES (?, ?) IF NOT EXISTS;"
+            "INSERT INTO {metadata_keyspace}.migrations_metadata (ks, schema_version, schema_snapshot)
+             VALUES (?, ?, ?) IF NOT EXISTS;"
         ))
         .await?;
-    seed.set_consistency(crate::metadata::METADATA_CONSISTENCY);
+    let seed = with_metadata_consistency(session, seed);
 
-    let schema_version = metadata::common::compute_current_schema_uuid(session, keyspace).await?;
-    session.execute(&seed, (keyspace, schema_version)).await?;
+    let snapshot = metadata::common::current_schema_snapshot(session, keyspace).await?;
+    session.execute(&seed, (keyspace, snapshot.version, &snapshot.json)).await?;
     Ok(())
 }
 
-async fn create_keyspace(session: &Session, name: &str) -> Result<(), MigrationError> {
+async fn create_metadata_keyspace(
+    session: &Session,
+    metadata_keyspace: &str,
+    replication: &BTreeMap<String, String>,
+) -> Result<(), MigrationError> {
+    // The lock relies on lightweight transactions, which ScyllaDB does not support on
+    // tablet-based keyspaces, so the metadata keyspace always uses vnodes there.
+    let tablets = if supports_tablets(session).await? { " AND tablets = {'enabled': false}" } else { "" };
     session
         .query_unpaged(
             format!(
-                "CREATE KEYSPACE IF NOT EXISTS {name} WITH replication = {{
-                    'class': 'SimpleStrategy',
-                    'replication_factor': 1
-                }};"
+                "CREATE KEYSPACE IF NOT EXISTS {metadata_keyspace} WITH replication = {}{tablets};",
+                replication_literal(replication)
             ),
             (),
         )
         .await?;
     Ok(())
+}
+
+/// Returns `true` if the cluster accepts the `tablets` keyspace option (ScyllaDB with
+/// tablets support).
+async fn supports_tablets(session: &Session) -> Result<bool, MigrationError> {
+    let result = session
+        .query_unpaged(
+            "SELECT column_name FROM system_schema.columns \
+             WHERE keyspace_name = 'system_schema' AND table_name = 'scylla_keyspaces' AND column_name = 'initial_tablets'",
+            (),
+        )
+        .await?;
+    Ok(result.into_rows_result()?.maybe_first_row::<(String,)>()?.is_some())
+}
+
+/// Renders replication options as a CQL map literal, e.g. `{'class': 'NetworkTopologyStrategy', 'dc1': '3'}`.
+fn replication_literal(replication: &BTreeMap<String, String>) -> String {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let entries: Vec<String> = replication.iter().map(|(k, v)| format!("{}: {}", quote(k), quote(v))).collect();
+    format!("{{{}}}", entries.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replication_literal_renders_sorted_quoted_map() {
+        // Given
+        let replication = BTreeMap::from([
+            ("dc1".to_owned(), "3".to_owned()),
+            ("class".to_owned(), "org.apache.cassandra.locator.NetworkTopologyStrategy".to_owned()),
+        ]);
+
+        // When
+        let literal = replication_literal(&replication);
+
+        // Then
+        assert_eq!(literal, "{'class': 'org.apache.cassandra.locator.NetworkTopologyStrategy', 'dc1': '3'}");
+    }
+
+    #[test]
+    fn replication_literal_escapes_single_quotes() {
+        // Given
+        let replication = BTreeMap::from([("dc'1".to_owned(), "3".to_owned())]);
+
+        // When
+        let literal = replication_literal(&replication);
+
+        // Then
+        assert_eq!(literal, "{'dc''1': '3'}");
+    }
 }

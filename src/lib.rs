@@ -8,7 +8,7 @@
 //! # Quick start
 //!
 //! ```rust,ignore
-//! // src/migrations/v202411201530_create_users.rs
+//! // src/migrations/v20241120153000_create_users.rs
 //! use scylla_rs_migrate::{execute_statements, MigrationError, Session};
 //!
 //! pub async fn up(session: &Session) -> Result<(), MigrationError> {
@@ -22,7 +22,7 @@
 //!
 //! ```rust,ignore
 //! // src/migrations/mod.rs
-//! scylla_rs_migrate::define_migrations![v202411201530_create_users];
+//! scylla_rs_migrate::define_migrations![v20241120153000_create_users];
 //! ```
 //!
 //! ```rust,ignore
@@ -49,6 +49,7 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod cql;
 pub mod guide;
 pub mod metadata;
 pub mod migration;
@@ -62,9 +63,9 @@ pub use scylla_rs_migrate_macros::define_migrations;
 pub use scylla_rs_migrate_macros::template;
 pub use metadata::common::get_executed_migrations;
 pub use metadata::migration_errors::MigrationError;
-pub use metadata::METADATA_KEYSPACE;
+pub use metadata::{MetadataConsistency, METADATA_KEYSPACE};
 pub use migration::{
-    baseline_migration, check_missing_migrations, compute_checksum, execute_statements,
+    accept_current_schema, baseline_migration, check_missing_migrations, compute_checksum, execute_statements,
     get_pending_migrations, migrate, migrate_partial, revalidate_migration, rollback,
     rollback_migration, run_migration,
 };

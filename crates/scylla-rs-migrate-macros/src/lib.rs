@@ -12,7 +12,7 @@ use syn::{parse_macro_input, LitStr, Token};
 ///
 /// **Explicit list:** place in `migrations/mod.rs`, managed by `scylla-rs-migrate add`:
 /// ```ignore
-/// scylla_rs_migrate::define_migrations![v202411201530_create_users, v202411201531_add_email];
+/// scylla_rs_migrate::define_migrations![v20241120153000_create_users, v20241120153100_add_email];
 /// ```
 ///
 /// **Discovery:** scans a directory at compile time (requires `build.rs` for incremental builds):
@@ -32,25 +32,50 @@ fn define_migrations_path(input: TokenStream) -> TokenStream {
     let path_lit = parse_macro_input!(input as LitStr);
     let path = path_lit.value();
 
-    let dir = match env::var_os("CARGO_MANIFEST_DIR") {
-        Some(manifest_dir) => PathBuf::from(manifest_dir).join(&path),
-        None => PathBuf::from(&path),
+    let dir = resolve_dir(&path);
+    let modules = match discover_modules(&dir) {
+        Ok(modules) => modules,
+        Err(message) => return compile_error(&path_lit, &message),
     };
 
-    let Ok(stems) = list_source_files(&dir) else { return TokenStream::new() };
-
-    // Build (absolute file path, module_name) pairs. Absolute paths make the generated
-    // `#[path]` and `include_str!` independent of which file invokes the macro: both would
-    // otherwise resolve relative to the invoking file, not to the scanned directory.
-    let entries: Vec<(String, String)> = stems
+    // Absolute paths make the generated `#[path]` and `include_str!` independent of which
+    // file invokes the macro: both would otherwise resolve relative to the invoking file,
+    // not to the scanned directory.
+    let entries: Vec<(String, String)> = modules
         .into_iter()
-        .map(|s| {
-            let file = dir.join(format!("{s}.rs")).to_string_lossy().into_owned();
-            (file, to_module_name(s))
-        })
+        .map(|(stem, module_name)| (dir.join(format!("{stem}.rs")).to_string_lossy().into_owned(), module_name))
         .collect();
 
     generate_code_discovery(&entries)
+}
+
+fn resolve_dir(path: &str) -> PathBuf {
+    match env::var_os("CARGO_MANIFEST_DIR") {
+        Some(manifest_dir) => PathBuf::from(manifest_dir).join(path),
+        None => PathBuf::from(path),
+    }
+}
+
+fn compile_error(spanned: &LitStr, message: &str) -> TokenStream {
+    syn::Error::new(spanned.span(), message).to_compile_error().into()
+}
+
+/// Lists the migration files in `dir` as `(file stem, module name)` pairs, sorted by module
+/// name, which is the order migrations run in.
+fn discover_modules(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let stems = list_source_files(dir)?;
+    let mut modules = stems
+        .into_iter()
+        .map(|stem| to_module_name(&stem).map(|module_name| (stem, module_name)))
+        .collect::<Result<Vec<_>, _>>()?;
+    modules.sort_by(|a, b| a.1.cmp(&b.1));
+    if let Some(pair) = modules.windows(2).find(|pair| pair[0].1 == pair[1].1) {
+        return Err(format!(
+            "migration files `{}.rs` and `{}.rs` both map to module `{}`; rename one of them",
+            pair[0].0, pair[1].0, pair[0].1
+        ));
+    }
+    Ok(modules)
 }
 
 fn define_migrations_explicit(input: TokenStream) -> TokenStream {
@@ -62,7 +87,20 @@ fn define_migrations_explicit(input: TokenStream) -> TokenStream {
         Ok(p) => p,
         Err(e) => return e.to_compile_error().into(),
     };
-    let module_names: Vec<String> = idents.into_iter().map(|i| i.to_string()).collect();
+    let idents: Vec<Ident> = idents.into_iter().collect();
+    if let Some(pair) = idents.windows(2).find(|pair| pair[0] >= pair[1]) {
+        return syn::Error::new(
+            pair[1].span(),
+            format!(
+                "migrations must be listed in strictly ascending order, because they run in name order: \
+                 `{}` must come after `{}`",
+                pair[0], pair[1]
+            ),
+        )
+        .to_compile_error()
+        .into();
+    }
+    let module_names: Vec<String> = idents.iter().map(ToString::to_string).collect();
     generate_code_explicit(&module_names)
 }
 
@@ -276,47 +314,47 @@ pub fn template(input: TokenStream) -> TokenStream {
     }
 
     let args = parse_macro_input!(input as Args);
-    let path = args.path.value();
     let template = args.template.value();
 
-    let dir = match env::var_os("CARGO_MANIFEST_DIR") {
-        Some(manifest_dir) => PathBuf::from(manifest_dir).join(path),
-        None => PathBuf::from(path),
+    let modules = match discover_modules(&resolve_dir(&args.path.value())) {
+        Ok(modules) => modules,
+        Err(message) => return compile_error(&args.path, &message),
     };
 
-    if let Ok(file_names) = list_source_files(dir) {
-        let x: TokenStream2 = file_names
-            .into_iter()
-            .map(to_module_name)
-            .map(|module_name| {
-                template
-                    .replace("{}", &module_name)
-                    .parse::<TokenStream2>()
-                    .unwrap_or_else(|e| {
-                        syn::Error::new(Span::call_site(), format!("invalid template: {e}"))
-                            .to_compile_error()
-                    })
+    let expanded: TokenStream2 = modules
+        .into_iter()
+        .map(|(_, module_name)| {
+            template.replace("{}", &module_name).parse::<TokenStream2>().unwrap_or_else(|e| {
+                syn::Error::new(args.template.span(), format!("invalid template: {e}")).to_compile_error()
             })
-            .collect();
-        return TokenStream::from(x);
-    }
-    TokenStream::new()
+        })
+        .collect();
+    TokenStream::from(expanded)
 }
 
-fn to_module_name(name: String) -> String {
-    let mut module_name = name.replace('-', "_");
+/// Converts a file stem to the module name it is declared as: `-` becomes `_`, and a
+/// leading digit gets a `_` prefix.
+fn to_module_name(stem: &str) -> Result<String, String> {
+    let mut module_name = stem.replace('-', "_");
     if module_name.starts_with(|ch: char| ch.is_ascii_digit()) {
         module_name.insert(0, '_');
     }
-    Ident::new(&module_name, Span::call_site()).to_string()
+    match syn::parse_str::<Ident>(&module_name) {
+        Ok(_) => Ok(module_name),
+        Err(_) => Err(format!(
+            "migration file `{stem}.rs` does not map to a valid module name (`{module_name}`); \
+             use only letters, digits, `_` and `-`, and avoid Rust keywords"
+        )),
+    }
 }
 
-fn list_source_files<P: AsRef<Path>>(dir: P) -> Result<Vec<String>, ()> {
+fn list_source_files(dir: &Path) -> Result<Vec<String>, String> {
+    let unreadable = |e: std::io::Error| format!("cannot read migrations directory `{}`: {e}", dir.display());
     let mut names = Vec::new();
 
-    for entry in fs::read_dir(dir).map_err(|_| ())? {
-        let entry = entry.map_err(|_| ())?;
-        if !entry.file_type().map_err(|_| ())?.is_file() {
+    for entry in fs::read_dir(dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        if !entry.file_type().map_err(unreadable)?.is_file() {
             continue;
         }
 
@@ -325,18 +363,106 @@ fn list_source_files<P: AsRef<Path>>(dir: P) -> Result<Vec<String>, ()> {
             continue;
         }
 
-        let path = Path::new(&file_name);
-        if path.extension() == Some(OsStr::new("rs")) {
-            match file_name.into_string() {
-                Ok(mut utf8) => {
-                    utf8.truncate(utf8.len() - ".rs".len());
-                    names.push(utf8);
-                }
-                Err(_) => return Err(()),
-            }
+        if Path::new(&file_name).extension() == Some(OsStr::new("rs")) {
+            let mut utf8 = file_name
+                .into_string()
+                .map_err(|name| format!("migration file name {name:?} is not valid UTF-8"))?;
+            utf8.truncate(utf8.len() - ".rs".len());
+            names.push(utf8);
         }
     }
 
-    names.sort();
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir(name: &str, files: &[&str]) -> PathBuf {
+        let dir = env::temp_dir().join(format!("scylla_rs_migrate_macros_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("nested.rs")).expect("create scratch dir");
+        for file in files {
+            fs::write(dir.join(file), "").expect("write scratch file");
+        }
+        dir
+    }
+
+    #[test]
+    fn module_name_replaces_dashes_and_prefixes_digits() {
+        // Given
+        let stems = ["v1_create", "2024-create-users", "add-email"];
+
+        // When
+        let names: Vec<String> = stems.iter().map(|s| to_module_name(s).expect("valid")).collect();
+
+        // Then
+        assert_eq!(names, ["v1_create", "_2024_create_users", "add_email"]);
+    }
+
+    #[test]
+    fn module_name_rejects_invalid_identifiers() {
+        // Given
+        let stems = ["fn", "self", "with space", "v1.2", ""];
+
+        // When
+        let results: Vec<_> = stems.iter().map(|s| to_module_name(s)).collect();
+
+        // Then
+        assert!(results.iter().all(Result::is_err), "{results:?}");
+    }
+
+    #[test]
+    fn discovers_rust_files_sorted_by_module_name() {
+        // Given
+        let dir = scratch_dir("sorted", &["v2_b.rs", "v1_a.rs", "mod.rs", "notes.md", "v10-c.rs"]);
+
+        // When
+        let modules = discover_modules(&dir).expect("valid directory");
+
+        // Then
+        let names: Vec<&str> = modules.iter().map(|(_, m)| m.as_str()).collect();
+        assert_eq!(names, ["v10_c", "v1_a", "v2_b"]);
+        assert_eq!(modules[0].0, "v10-c");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_files_mapping_to_the_same_module() {
+        // Given
+        let dir = scratch_dir("duplicate", &["v1_create-users.rs", "v1_create_users.rs"]);
+
+        // When
+        let result = discover_modules(&dir);
+
+        // Then
+        assert!(matches!(result, Err(message) if message.contains("v1_create_users")));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_files_with_invalid_module_names() {
+        // Given
+        let dir = scratch_dir("keyword", &["v1_ok.rs", "match.rs"]);
+
+        // When
+        let result = discover_modules(&dir);
+
+        // Then
+        assert!(matches!(result, Err(message) if message.contains("match.rs")));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reports_unreadable_directory() {
+        // Given
+        let dir = env::temp_dir().join("scylla_rs_migrate_macros_does_not_exist");
+
+        // When
+        let result = discover_modules(&dir);
+
+        // Then
+        assert!(matches!(result, Err(message) if message.contains("cannot read migrations directory")));
+    }
 }

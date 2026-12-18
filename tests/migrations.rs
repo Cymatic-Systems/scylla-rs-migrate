@@ -29,11 +29,11 @@ async fn down_b(session: &Session) -> Result<(), MigrationError> {
 }
 
 async fn up_fail(_session: &Session) -> Result<(), MigrationError> {
-    Err(MigrationError::SchemaMismatch)
+    Err(MigrationError::InvalidMigrationData("up failed".to_owned()))
 }
 
 async fn down_fail(_session: &Session) -> Result<(), MigrationError> {
-    Err(MigrationError::InvalidMigrationData)
+    Err(MigrationError::InvalidMigrationData("down failed".to_owned()))
 }
 
 async fn down_fail_tracker(session: &Session) -> Result<(), MigrationError> {
@@ -146,10 +146,11 @@ async fn migrate_no_error_when_all_applied_migrations_are_known(
         .await
         .expect("setup failed");
 
-    // When / Then
-    check_missing_migrations(&session, &ks, METADATA_KEYSPACE, &["mig_a", "mig_b"])
-        .await
-        .expect("should not error when all applied migrations are known");
+    // When
+    let result = check_missing_migrations(&session, &ks, METADATA_KEYSPACE, &["mig_a", "mig_b"]).await;
+
+    // Then
+    result.expect("should not error when all applied migrations are known");
 }
 
 #[rstest]
@@ -247,7 +248,7 @@ async fn migrate_rollback_on_failure_expect_error(
 
 #[rstest]
 #[tokio::test]
-async fn migrate_rollback_down_also_fails_expect_error(
+async fn migrate_rollback_down_also_fails_expect_rollback_failed(
     #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
@@ -257,11 +258,14 @@ async fn migrate_rollback_down_also_fails_expect_error(
     let result = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_double_fail", up_fail, down_fail, "source_mig_double_fail").await;
 
     // Then
-    assert!(
-        matches!(result, Err(MigrationError::InvalidMigrationData)),
-        "expected down's error to be propagated, got {:?}",
-        result
-    );
+    match result {
+        Err(MigrationError::RollbackFailed { tag, up_error, down_error }) => {
+            assert_eq!(tag, "mig_double_fail");
+            assert!(matches!(*up_error, MigrationError::InvalidMigrationData(ref m) if m == "up failed"));
+            assert!(matches!(*down_error, MigrationError::InvalidMigrationData(ref m) if m == "down failed"));
+        }
+        other => panic!("expected RollbackFailed carrying both errors, got {other:?}"),
+    }
 }
 
 #[rstest]

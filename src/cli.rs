@@ -1,4 +1,5 @@
-use crate::{migration, metadata, scylla_session_wrapper::Session, MigrationError, METADATA_KEYSPACE};
+use crate::metadata::validate_keyspaces;
+use crate::{migration, metadata, scylla_session_wrapper::Session, MetadataConsistency, MigrationError, METADATA_KEYSPACE};
 use clap::Args;
 use scylla::client::session_builder::SessionBuilder;
 
@@ -20,7 +21,8 @@ pub struct Config {
     #[arg(long, env = "SCYLLA_PASSWORD")]
     pub password: Option<String>,
 
-    #[arg(long, default_value = "300")]
+    /// Lock TTL in seconds: how long the migration lock survives a crashed holder.
+    #[arg(long, env = "SCYLLA_LOCK_TIMEOUT_SECS", default_value = "300")]
     pub lock_timeout_secs: i64,
 
     /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`).
@@ -28,12 +30,18 @@ pub struct Config {
     /// Only ASCII letters, digits, and underscores are allowed.
     #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
     pub metadata_keyspace: String,
+
+    /// Consistency for the migration metadata tables and the migration lock. Use
+    /// `local-quorum` only if every instance that runs migrations is in the same datacenter.
+    #[arg(long, env = "SCYLLA_METADATA_CONSISTENCY", value_enum, default_value_t = MetadataConsistency::Quorum)]
+    pub metadata_consistency: MetadataConsistency,
 }
 
 /// Opens a [`Session`] to the cluster described by `config`.
 ///
 /// Authenticates with `config.user` and `config.password` when both are `Some`.
-/// Otherwise, connects without credentials.
+/// Otherwise, connects without credentials. The session uses `config.metadata_consistency`
+/// for the migration metadata.
 ///
 /// # Errors
 ///
@@ -44,7 +52,7 @@ pub async fn connect(config: &Config) -> Result<Session, MigrationError> {
         (Some(u), Some(p)) => builder.user(u, p).build().await?,
         _ => builder.build().await?,
     };
-    Ok(Session::new(session))
+    Ok(Session::new(session).with_metadata_consistency(config.metadata_consistency))
 }
 
 /// Environment variable through which `scylla-rs-migrate run --limit N` asks the migration
@@ -214,6 +222,7 @@ pub async fn baseline(
     metadata_keyspace: &str,
     migrations: &[(&str, &str)],
 ) -> Result<BaselineReport, MigrationError> {
+    validate_keyspaces(keyspace, metadata_keyspace)?;
     let mut baselined = 0usize;
     let mut skipped = 0usize;
     for &(tag, source) in migrations {
@@ -258,24 +267,26 @@ pub async fn status(
     keyspace: &str,
     metadata_keyspace: &str,
 ) -> Result<StatusReport, MigrationError> {
-    let mut prepared = session
+    validate_keyspaces(keyspace, metadata_keyspace)?;
+    let prepared = session
         .prepare(format!(
             "SELECT name, status FROM {metadata_keyspace}.migrations WHERE ks = ?"
         ))
         .await?;
-    prepared.set_consistency(crate::metadata::METADATA_CONSISTENCY);
+    let prepared = metadata::common::with_metadata_consistency(session, prepared);
 
     let result = session.execute(&prepared, (keyspace,)).await?;
     let rows_result = result.into_rows_result()?;
 
-    let mut records: Vec<StatusRow> = rows_result
+    let mut records = rows_result
         .rows::<(String, Option<String>)>()?
-        .filter_map(|r| r.ok())
-        .map(|(name, s)| StatusRow {
-            name,
-            status: s.unwrap_or_else(|| "UNKNOWN".to_owned()),
+        .map(|row| {
+            row.map(|(name, s)| StatusRow {
+                name,
+                status: s.unwrap_or_else(|| "UNKNOWN".to_owned()),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<StatusRow>, _>>()?;
 
     records.sort_by(|a, b| a.name.cmp(&b.name));
 
