@@ -358,54 +358,31 @@ async fn cmd_status(config: &cli::Config) {
     let session = connect_session(config).await;
     let (keyspace, metadata_keyspace) = (config.keyspace.as_str(), config.metadata_keyspace.as_str());
 
-    let prepared = session
-        .prepare(format!("SELECT name, status, applied_at FROM {metadata_keyspace}.migrations WHERE ks = ?"))
-        .await
-        .unwrap_or_else(|e| {
-            fail(&format!(
-                "Failed to prepare status query: {e}\nHas `migrate` been run at least once against this keyspace?"
-            ))
-        });
+    let report = cli::status(&session, keyspace, metadata_keyspace).await.unwrap_or_else(|e| match e {
+        scylla_rs_migrate::MigrationError::InvalidKeyspaceName(_) => fail(&e.to_string()),
+        _ => fail(&format!(
+            "Failed to query migration records: {e}\nHas `migrate` been run at least once against this keyspace?"
+        )),
+    });
 
-    let result = session
-        .execute(&prepared, (keyspace,))
-        .await
-        .unwrap_or_else(|e| fail(&format!("Failed to query migration records: {e}")));
-
-    let rows_result = result
-        .into_rows_result()
-        .unwrap_or_else(|e| fail(&format!("Failed to read query results: {e}")));
-
-    let mut records: Vec<(String, String, Option<chrono::DateTime<Utc>>)> = rows_result
-        .rows::<(String, Option<String>, Option<chrono::DateTime<Utc>>)>()
-        .unwrap_or_else(|e| fail(&format!("Failed to deserialize migration records: {e}")))
-        .map(|row| {
-            let (name, status, applied_at) =
-                row.unwrap_or_else(|e| fail(&format!("Failed to deserialize a migration record: {e}")));
-            (name, status.unwrap_or_else(|| "UNKNOWN".to_owned()), applied_at)
-        })
-        .collect();
-
-    if records.is_empty() {
+    if report.records.is_empty() {
         println!("No migrations recorded for keyspace '{keyspace}'.");
         return;
     }
 
-    records.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let applied_count = records.iter().filter(|(_, s, _)| s == "APPLIED").count();
-    let failed_count = records.iter().filter(|(_, s, _)| s == "FAILED").count();
-
     println!("Migrations for keyspace '{keyspace}' (metadata: {metadata_keyspace}):\n");
 
-    for (name, status, applied_at) in &records {
-        let ts = applied_at.map_or_else(|| "-".to_owned(), |dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string());
-        println!("  {status:<10}  {name:<52}  {ts}");
+    for record in &report.records {
+        let ts = record
+            .applied_at
+            .and_then(|t| chrono::DateTime::<Utc>::from_timestamp_millis(t.0))
+            .map_or_else(|| "-".to_owned(), |dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string());
+        println!("  {:<10}  {:<52}  {ts}", record.status, record.name);
     }
 
-    println!("\n{applied_count} applied, {failed_count} failed.");
+    println!("\n{} applied, {} failed.", report.applied_count, report.failed_count);
 
-    if failed_count > 0 {
+    if report.failed_count > 0 {
         process::exit(1);
     }
 }

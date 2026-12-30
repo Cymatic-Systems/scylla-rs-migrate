@@ -125,7 +125,22 @@ async fn status_returns_applied_migrations_expect_ok(
     // Then
     assert_eq!(report.applied_count, 1);
     assert_eq!(report.failed_count, 0);
-    assert!(report.records.iter().any(|r| r.name == "mig_a" && r.status == "APPLIED"));
+    assert!(report.records.iter().any(|r| r.name == "mig_a" && r.status == "APPLIED" && r.applied_at.is_some()));
+}
+
+#[rstest]
+#[tokio::test]
+async fn status_with_invalid_keyspace_name_expect_invalid_keyspace_name(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, _ks) = prepared_session_for(backend).await;
+
+    // When
+    let result = cli::status(&session, "Marketplace", METADATA_KEYSPACE).await;
+
+    // Then
+    assert!(matches!(result, Err(MigrationError::InvalidKeyspaceName(ref name)) if name == "Marketplace"));
 }
 
 #[rstest]

@@ -2,6 +2,7 @@ use crate::metadata::validate_keyspaces;
 use crate::{migration, metadata, scylla_session_wrapper::Session, MetadataConsistency, MigrationError, METADATA_KEYSPACE};
 use clap::Args;
 use scylla::client::session_builder::SessionBuilder;
+use scylla::value::CqlTimestamp;
 
 /// Connection and operation settings for the migration CLI.
 ///
@@ -250,6 +251,8 @@ pub struct StatusRow {
     pub name: String,
     /// `"APPLIED"`, `"FAILED"`, or `"UNKNOWN"`.
     pub status: String,
+    /// When the migration was recorded, if known.
+    pub applied_at: Option<CqlTimestamp>,
 }
 
 /// Outcome of a [`status`] call.
@@ -275,7 +278,7 @@ pub async fn status(
     validate_keyspaces(keyspace, metadata_keyspace)?;
     let prepared = session
         .prepare(format!(
-            "SELECT name, status FROM {metadata_keyspace}.migrations WHERE ks = ?"
+            "SELECT name, status, applied_at FROM {metadata_keyspace}.migrations WHERE ks = ?"
         ))
         .await?;
     let prepared = metadata::common::with_metadata_consistency(session, prepared);
@@ -284,11 +287,12 @@ pub async fn status(
     let rows_result = result.into_rows_result()?;
 
     let mut records = rows_result
-        .rows::<(String, Option<String>)>()?
+        .rows::<(String, Option<String>, Option<CqlTimestamp>)>()?
         .map(|row| {
-            row.map(|(name, s)| StatusRow {
+            row.map(|(name, s, applied_at)| StatusRow {
                 name,
                 status: s.unwrap_or_else(|| "UNKNOWN".to_owned()),
+                applied_at,
             })
         })
         .collect::<Result<Vec<StatusRow>, _>>()?;
