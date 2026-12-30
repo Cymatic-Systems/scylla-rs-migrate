@@ -71,7 +71,7 @@ pub use metadata::common::get_executed_migrations;
 pub use metadata::migration_errors::MigrationError;
 pub use metadata::{MetadataConsistency, METADATA_KEYSPACE};
 pub use migration::{
-    accept_current_schema, baseline_migration, check_missing_migrations, compute_checksum, execute_statements,
+    accept_current_schema, baseline_failed_migration, baseline_migration, check_missing_migrations, compute_checksum, execute_statements,
     get_pending_migrations, migrate, migrate_partial, revalidate_migration, rollback,
     rollback_migration, run_migration,
 };

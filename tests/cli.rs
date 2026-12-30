@@ -69,7 +69,7 @@ async fn baseline_skips_already_applied_migrations_expect_ok(
 
 #[rstest]
 #[tokio::test]
-async fn baseline_skips_already_failed_migrations_expect_ok(
+async fn baseline_already_failed_migration_expect_previously_failed_migration(
     #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {
     // Given
@@ -77,13 +77,10 @@ async fn baseline_skips_already_failed_migrations_expect_ok(
     let _ = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", up_fail, down_fail, "source_fail").await;
 
     // When
-    let report = cli::baseline(&session, &ks, METADATA_KEYSPACE, &[("mig_fail", "source_fail")])
-        .await
-        .expect("baseline failed");
+    let result = cli::baseline(&session, &ks, METADATA_KEYSPACE, &[("mig_fail", "source_fail")]).await;
 
     // Then
-    assert_eq!(report.baselined, 0);
-    assert_eq!(report.skipped, 1);
+    assert!(matches!(result, Err(MigrationError::PreviouslyFailedMigration(ref tag)) if tag == "mig_fail"));
 }
 
 #[rstest]

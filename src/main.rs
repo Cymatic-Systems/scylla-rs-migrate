@@ -1,6 +1,7 @@
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use scylla_rs_migrate::cli;
+use scylla_rs_migrate::metadata::common::MigrationRecord;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::{fs, process};
@@ -67,6 +68,11 @@ enum Command {
         /// directory holds more than one migration.
         #[arg(long)]
         to: Option<String>,
+
+        /// Record migrations marked as FAILED as applied, after their changes were completed
+        /// by hand. Without it, a FAILED migration stops the command.
+        #[arg(long)]
+        overwrite_failed: bool,
     },
     /// Show applied and failed migrations recorded in the database
     Status {
@@ -122,7 +128,9 @@ async fn main() {
             cmd.env(cli::ROLLBACK_COUNT_ENV, count.to_string());
             run_binary(cmd, &bin);
         }
-        Command::Baseline { config, path, to } => cmd_baseline(&config, &path, to.as_deref()).await,
+        Command::Baseline { config, path, to, overwrite_failed } => {
+            cmd_baseline(&config, &path, to.as_deref(), overwrite_failed).await;
+        }
         Command::Status { config } => cmd_status(&config).await,
         Command::AcceptSchema { config } => cmd_accept_schema(&config).await,
         Command::RevalidateAll { config, path } => cmd_revalidate_all(&config, &path).await,
@@ -310,7 +318,7 @@ fn select_baseline_entries(
     }
 }
 
-async fn cmd_baseline(config: &cli::Config, path: &Path, to: Option<&str>) {
+async fn cmd_baseline(config: &cli::Config, path: &Path, to: Option<&str>, overwrite_failed: bool) {
     let entries = read_migration_entries(path);
     if entries.is_empty() {
         println!("No migration files found in {}.", path.display());
@@ -331,16 +339,26 @@ async fn cmd_baseline(config: &cli::Config, path: &Path, to: Option<&str>) {
         let source = fs::read_to_string(file_path)
             .unwrap_or_else(|e| fail(&format!("Failed to read {}: {e}", file_path.display())));
 
-        let already_recorded =
+        let state =
             scylla_rs_migrate::metadata::common::fetch_migration_state(&session, keyspace, metadata_keyspace, tag)
                 .await
-                .unwrap_or_else(|e| fail(&format!("Failed to query state for '{tag}': {e}")))
-                .is_some();
+                .unwrap_or_else(|e| fail(&format!("Failed to query state for '{tag}': {e}")));
 
-        if already_recorded {
-            println!("  SKIPPED    {tag}  (already recorded)");
-            skipped += 1;
-            continue;
+        match state {
+            Some(MigrationRecord::Applied { .. }) => {
+                println!("  SKIPPED    {tag}  (already applied)");
+                skipped += 1;
+                continue;
+            }
+            Some(MigrationRecord::Failed) if overwrite_failed => {
+                scylla_rs_migrate::baseline_failed_migration(&session, keyspace, metadata_keyspace, tag, &source)
+                    .await
+                    .unwrap_or_else(|e| fail(&format!("Failed to baseline '{tag}': {e}")));
+                println!("  BASELINED  {tag}  (was FAILED)");
+                baselined += 1;
+                continue;
+            }
+            _ => {}
         }
 
         scylla_rs_migrate::baseline_migration(&session, keyspace, metadata_keyspace, tag, &source)

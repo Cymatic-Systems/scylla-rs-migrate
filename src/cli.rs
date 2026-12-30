@@ -210,18 +210,18 @@ where
 pub struct BaselineReport {
     /// Number of migrations recorded for the first time.
     pub baselined: usize,
-    /// Number of migrations already recorded (Applied or Failed) that were left untouched.
+    /// Number of migrations already applied that were left untouched.
     pub skipped: usize,
 }
 
 /// Records each unrecorded migration in `migrations` as applied without running its `up` fn.
 ///
-/// Already-recorded migrations (regardless of status) are silently skipped and counted in
-/// [`BaselineReport::skipped`].
+/// Already-applied migrations are skipped and counted in [`BaselineReport::skipped`].
 ///
 /// # Errors
 ///
-/// Returns `Err` if any database operation fails.
+/// Returns `Err(PreviouslyFailedMigration)` if a migration is recorded as `FAILED`, or `Err`
+/// if any database operation fails.
 pub async fn baseline(
     session: &Session,
     keyspace: &str,
@@ -232,10 +232,8 @@ pub async fn baseline(
     let mut baselined = 0usize;
     let mut skipped = 0usize;
     for &(tag, source) in migrations {
-        let already_recorded = metadata::common::fetch_migration_state(session, keyspace, metadata_keyspace, tag)
-            .await?
-            .is_some();
-        if already_recorded {
+        let state = metadata::common::fetch_migration_state(session, keyspace, metadata_keyspace, tag).await?;
+        if matches!(state, Some(metadata::common::MigrationRecord::Applied { .. })) {
             skipped += 1;
         } else {
             crate::baseline_migration(session, keyspace, metadata_keyspace, tag, source).await?;

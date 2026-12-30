@@ -104,6 +104,11 @@
 //! 4. Fix the `up` and `down` functions so they are robust against partial execution, then
 //!    re-deploy.
 //!
+//! If you completed the migration's changes by hand instead of undoing them, run
+//! `scylla-rs-migrate baseline --to <tag> --overwrite-failed` (or
+//! [`baseline_failed_migration`][crate::baseline_failed_migration]) to record it as applied
+//! instead of steps 3 and 4.
+//!
 //! Write `down` defensively (see [`guide::best_practices`][super::best_practices]) to avoid
 //! this situation: `down` should handle the case where `up` only partially completed.
 //!

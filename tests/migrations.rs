@@ -2,7 +2,7 @@ mod helpers;
 
 use helpers::{bare_session_for, prepared_session_for, Backend};
 use rstest::rstest;
-use scylla_rs_migrate::{baseline_migration, check_missing_migrations, compute_checksum, metadata, revalidate_migration, rollback_migration, run_migration, MigrationError, Session, METADATA_KEYSPACE};
+use scylla_rs_migrate::{baseline_failed_migration, baseline_migration, check_missing_migrations, compute_checksum, metadata, revalidate_migration, rollback_migration, run_migration, MigrationError, Session, METADATA_KEYSPACE};
 
 async fn up_a(session: &Session) -> Result<(), MigrationError> {
     scylla_rs_migrate::execute_statements(
@@ -461,6 +461,28 @@ async fn baseline_migration_errors_if_previously_failed_expect_error(
         "expected PreviouslyFailedMigration, got {:?}",
         result
     );
+}
+
+#[rstest]
+#[tokio::test]
+async fn baseline_failed_migration_records_failed_migration_as_applied_expect_ok(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    let _ = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", up_fail, down_fail, "source_mig_fail").await;
+
+    // When
+    baseline_failed_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", "source_mig_fail")
+        .await
+        .expect("baseline_failed_migration failed");
+
+    // Then
+    let state = metadata::common::fetch_migration_state(&session, &ks, METADATA_KEYSPACE, "mig_fail")
+        .await
+        .expect("state query failed");
+    let expected = compute_checksum("source_mig_fail");
+    assert!(matches!(state, Some(metadata::common::MigrationRecord::Applied { ref checksum }) if *checksum == expected));
 }
 
 #[rstest]

@@ -461,6 +461,31 @@ pub async fn baseline_migration(
     metadata::common::add_successful_migration(session, keyspace, metadata_keyspace, tag, &checksum).await
 }
 
+/// Like [`baseline_migration`], but a migration recorded as `FAILED` is recorded as applied
+/// instead of returning `Err(PreviouslyFailedMigration)`.
+///
+/// Use this only after completing the failed migration's changes by hand, so that the
+/// database matches what its `up` function would have produced.
+///
+/// # Errors
+///
+/// Returns `Err` if any database operation fails.
+pub async fn baseline_failed_migration(
+    session: &Session,
+    keyspace: &str,
+    metadata_keyspace: &str,
+    tag: &str,
+    source: &str,
+) -> Result<(), MigrationError> {
+    match baseline_migration(session, keyspace, metadata_keyspace, tag, source).await {
+        Err(MigrationError::PreviouslyFailedMigration(_)) => {
+            let checksum = compute_checksum(source);
+            metadata::common::add_successful_migration(session, keyspace, metadata_keyspace, tag, &checksum).await
+        }
+        result => result,
+    }
+}
+
 /// Returns the subset of `known_tags` that have not yet been recorded in the database.
 ///
 /// Tags are returned in the same order they appear in `known_tags`. Tags recorded with

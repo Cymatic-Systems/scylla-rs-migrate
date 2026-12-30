@@ -119,7 +119,9 @@
 //!
 //! Scans `--path` for migration files, computes their checksums, and records each one up to
 //! and including `--to` as `APPLIED` in the metadata table without executing any `up`
-//! function. Already-recorded migrations are skipped. `--to` is required when the directory
+//! function. Already-applied migrations are skipped, and a migration recorded as `FAILED`
+//! stops the command with `PreviouslyFailedMigration`, unless `--overwrite-failed` is given
+//! after its changes were completed by hand. `--to` is required when the directory
 //! holds more than one migration, so newer migrations that still need to run are never
 //! marked as applied by accident. Use this when adopting an existing database. See
 //! [`guide::existing_databases`][super::existing_databases] for the full workflow.
@@ -134,6 +136,7 @@
 //! |---|---|
 //! | `--path <dir>` | `src/migrations` |
 //! | `--to <name>` | (required with several migrations) |
+//! | `--overwrite-failed` | off |
 //!
 //! ## `status`: show recorded migration state
 //!
@@ -418,8 +421,8 @@
 //!
 //! ### `cli::baseline`: record migrations as applied without running `up`
 //!
-//! Takes a slice of `(tag, source)` pairs. Already-recorded migrations (applied or failed)
-//! are silently skipped:
+//! Takes a slice of `(tag, source)` pairs. Already-applied migrations are skipped, and a
+//! migration recorded as `FAILED` returns `PreviouslyFailedMigration`:
 //!
 //! ```rust,ignore
 //! let migrations = &[
