@@ -83,9 +83,10 @@
 //! # }
 //! ```
 //!
-//! Note that `ALTER TABLE ... ADD COLUMN` is not idempotent; adding a column that already
-//! exists is an error. For `ALTER` statements, rely on `down` cleaning up and retry safety
-//! rather than trying to make `up` idempotent.
+//! Note that `ALTER TABLE ... ADD` is not idempotent on ScyllaDB: adding a column that
+//! already exists is an error. (Cassandra 4 and later accept `ALTER TABLE ... ADD IF NOT
+//! EXISTS`.) For `ALTER` statements, rely on `down` cleaning up and retry safety rather than
+//! trying to make `up` idempotent.
 //!
 //! ## Never edit an applied migration
 //!

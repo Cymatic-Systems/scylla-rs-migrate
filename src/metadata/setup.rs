@@ -83,8 +83,8 @@ async fn upgrade_metadata_schema(
 /// 2. Add the new columns to the relevant `CREATE TABLE IF NOT EXISTS` statement above
 ///    (handles fresh installs).
 /// 3. Add a new arm here with the corresponding `ALTER TABLE` statements (handles existing
-///    installs). Guard each `ALTER TABLE` with a `column_exists` check to be safe against
-///    concurrent startups.
+///    installs). Make each step safe to run twice, because several instances can start at
+///    the same time.
 async fn apply_metadata_schema_step(
     _session: &Session,
     _metadata_keyspace: &str,

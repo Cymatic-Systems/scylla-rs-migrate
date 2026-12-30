@@ -9,7 +9,8 @@ mod discovery;
 
 use discovery::discover_modules;
 
-/// Generates `mod` declarations and `pub async fn migrate_all` for a list of migration modules.
+/// Declares the migration modules and generates the `migrate_all`, `migrate_up`,
+/// `migrate_down` and `pending_migrations` functions that run them.
 ///
 /// Two modes:
 ///
@@ -18,10 +19,15 @@ use discovery::discover_modules;
 /// scylla_rs_migrate::define_migrations![v20241120153000_create_users, v20241120153100_add_email];
 /// ```
 ///
-/// **Discovery:** scans a directory at compile time (requires `build.rs` for incremental builds):
+/// **Discovery:** scans a directory, relative to `CARGO_MANIFEST_DIR`, at compile time. Cargo
+/// does not recompile the crate when a file is added to that directory, so new migrations
+/// need a `build.rs` with `cargo:rerun-if-changed` or another rebuild trigger:
 /// ```ignore
 /// scylla_rs_migrate::define_migrations!("src/migrations");
 /// ```
+///
+/// See the `guide::define_migrations` and `guide::incremental_builds` modules of
+/// `scylla-rs-migrate` for details.
 #[proc_macro]
 pub fn define_migrations(input: TokenStream) -> TokenStream {
     let first = TokenStream2::from(input.clone()).into_iter().next();
@@ -279,6 +285,19 @@ fn generate_migrate_down(entries: &[(String, String)]) -> String {
     code
 }
 
+/// Expands `template` once for every migration file found in a directory, replacing each
+/// `{}` with the migration's module name.
+///
+/// The directory is resolved and scanned as in the discovery mode of `define_migrations!`:
+/// relative to `CARGO_MANIFEST_DIR`, with the same file rules, compile errors and rebuild
+/// caveat, and in the order the migrations run. Each expansion must be valid where the macro
+/// is invoked.
+///
+/// ```ignore
+/// fn print_migration_names() {
+///     scylla_rs_migrate::template!("src/migrations", "println!(\"{}\");");
+/// }
+/// ```
 #[proc_macro]
 pub fn template(input: TokenStream) -> TokenStream {
     use syn::parse::{Parse, ParseStream};

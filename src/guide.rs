@@ -8,8 +8,8 @@
 //! | [`define_migrations`] | The macro: explicit list vs discovery mode, naming, what gets generated |
 //! | [`safety`] | Distributed lock, schema hash, automatic rollback, consistency |
 //! | [`migration_integrity`] | Checksums: what is detected, `ChecksumMismatch`, `revalidate` |
-//! | [`incremental_builds`] | Discovery mode and the incremental compilation caveat |
-//! | [`cli`] | CLI reference: `add`, `run`, `rollback`, `baseline`, `status`, `revalidate`, `revalidate-all` |
+//! | [`incremental_builds`] | Discovery mode: why new files need a rebuild and how to trigger it |
+//! | [`cli`] | CLI reference: `add`, `run`, `rollback`, `baseline`, `status`, `accept-schema`, `revalidate`, `revalidate-all` |
 //! | [`errors`] | Every `MigrationError` variant: cause and response |
 
 pub mod best_practices;

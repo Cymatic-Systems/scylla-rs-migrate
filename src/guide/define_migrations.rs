@@ -39,16 +39,18 @@
 //! ```
 //!
 //! The macro scans the given directory at compile time (relative to `CARGO_MANIFEST_DIR`)
-//! and discovers all `.rs` files, excluding `mod.rs`, `lib.rs`, and `main.rs`. Files are
-//! processed in alphabetical order. The generated module and `include_str!` paths point at
+//! and discovers all `.rs` files, excluding `mod.rs`, `lib.rs`, and `main.rs`. Migrations
+//! run in the order of their module names (see the naming rules below). The generated module and `include_str!` paths point at
 //! that directory, so the macro can be invoked from any file.
 //!
 //! No registration step is needed: drop a file in the directory, and it will be included
-//! on the next **clean** build. For incremental builds an extra step is required; see
+//! the next time the crate is compiled. Cargo does not recompile the crate just because a
+//! file was added to the directory, so an extra step is needed; see
 //! [`guide::incremental_builds`][super::incremental_builds].
 //!
-//! If the directory cannot be read, the macro silently generates an empty `migrate_all`
-//! rather than producing a compile error.
+//! The macro reports a compile error if the directory cannot be read, if a file name does
+//! not map to a valid module name, or if two files map to the same module name (for example
+//! `add-email.rs` and `add_email.rs`).
 //!
 //! ## What the macro generates
 //!

@@ -1,7 +1,8 @@
 //! # CLI reference
 //!
-//! The `scylla-rs-migrate` CLI tool provides commands for scaffolding migrations,
-//! triggering a migration run, and revalidating checksums.
+//! The `scylla-rs-migrate` CLI tool provides commands for scaffolding migrations, running
+//! and rolling them back, adopting an existing database, showing the recorded state, and
+//! maintaining checksums and the recorded schema.
 //!
 //! ## Installation
 //!
@@ -76,8 +77,8 @@
 //! - **No `mod.rs`**: the file is created and nothing else happens.
 //! - **`mod.rs` exists but has no `define_migrations!` invocation**: the file is created
 //!   and `mod.rs` is left untouched.
-//! - **Multiple `define_migrations!` invocations**: error; the file is created but `mod.rs`
-//!   is not modified.
+//! - **Multiple `define_migrations!` invocations**, or the module is already listed: error;
+//!   nothing is created or modified.
 //!
 //! ## `run`: run pending migrations
 //!
@@ -114,7 +115,7 @@
 //! ## `baseline`: mark migrations as applied without running them
 //!
 //! ```bash
-//! scylla-rs-migrate baseline --keyspace <ks> [connection flags] [--path <dir>] [--to <name>]
+//! scylla-rs-migrate baseline --keyspace <ks> [connection flags] [--path <dir>] [--to <name>] [--overwrite-failed]
 //! ```
 //!
 //! Scans `--path` for migration files, computes their checksums, and records each one up to

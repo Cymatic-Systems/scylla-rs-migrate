@@ -49,8 +49,8 @@
 //! | [`guide::define_migrations`] | The macro: explicit list vs discovery mode, naming, what gets generated |
 //! | [`guide::safety`] | Distributed lock, schema hash, automatic rollback, consistency |
 //! | [`guide::migration_integrity`] | Checksums: what is detected, `ChecksumMismatch`, `revalidate` |
-//! | [`guide::incremental_builds`] | Discovery mode and the incremental compilation caveat |
-//! | [`guide::cli`] | CLI reference: `add`, `run`, `rollback`, `baseline`, `status`, `revalidate`, `revalidate-all` |
+//! | [`guide::incremental_builds`] | Discovery mode: why new files need a rebuild and how to trigger it |
+//! | [`guide::cli`] | CLI reference: `add`, `run`, `rollback`, `baseline`, `status`, `accept-schema`, `revalidate`, `revalidate-all` |
 //! | [`guide::errors`] | Every [`MigrationError`] variant: cause and response |
 
 #![cfg_attr(docsrs, feature(doc_cfg))]

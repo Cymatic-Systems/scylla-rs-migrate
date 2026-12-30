@@ -172,9 +172,9 @@ where
 ///
 /// # Errors
 ///
-/// Returns `Err` if `up` fails, if recording the migration fails, if the stored checksum
-/// does not match the current source, or if the migration is out of order or previously
-/// failed.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, or `Err` if `up` fails,
+/// if recording the migration fails, if the stored checksum does not match the current
+/// source, or if the migration is out of order or previously failed.
 pub async fn run_migration<
     'a,
     T1: Future<Output = Result<(), MigrationError>> + 'a,
@@ -278,7 +278,8 @@ pub fn compute_checksum(source: &str) -> String {
 ///
 /// # Errors
 ///
-/// Returns `Err` if `down` fails or if the metadata DELETE query fails.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, or `Err` if `down` fails
+/// or if the metadata DELETE query fails.
 pub async fn rollback_migration<'a, T>(
     session: &'a Session,
     keyspace: &str,
@@ -408,8 +409,9 @@ pub async fn accept_current_schema(
 ///
 /// # Errors
 ///
-/// Returns `Err(MigrationNotFound)` if the migration has not been applied, or any database
-/// error encountered while reading or writing the metadata table.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, `Err(MigrationNotFound)`
+/// if the migration has not been applied, or any database error encountered while reading or
+/// writing the metadata table.
 pub async fn revalidate_migration(
     session: &Session,
     keyspace: &str,
@@ -437,7 +439,9 @@ pub async fn revalidate_migration(
 ///
 /// # Errors
 ///
-/// Returns `Err` if the migration is in a `FAILED` state, or if any database operation fails.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name,
+/// `Err(PreviouslyFailedMigration)` if the migration is in a `FAILED` state, or `Err` if any
+/// database operation fails.
 pub async fn baseline_migration(
     session: &Session,
     keyspace: &str,
@@ -469,7 +473,8 @@ pub async fn baseline_migration(
 ///
 /// # Errors
 ///
-/// Returns `Err` if any database operation fails.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, or `Err` if any database
+/// operation fails.
 pub async fn baseline_failed_migration(
     session: &Session,
     keyspace: &str,
@@ -497,7 +502,8 @@ pub async fn baseline_failed_migration(
 ///
 /// # Errors
 ///
-/// Returns `Err` if fetching the recorded migration set fails.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, or `Err` if fetching the
+/// recorded migration set fails.
 pub async fn get_pending_migrations<'a>(
     session: &Session,
     keyspace: &str,
@@ -517,8 +523,9 @@ pub async fn get_pending_migrations<'a>(
 ///
 /// # Errors
 ///
-/// Returns `Err(MissingMigration(tag))` for the first applied migration whose tag is not
-/// found in `known_tags`, or any database error encountered while fetching applied migrations.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, `Err(MissingMigration(tag))`
+/// for the first applied migration whose tag is not found in `known_tags`, or any database
+/// error encountered while fetching applied migrations.
 pub async fn check_missing_migrations(
     session: &Session,
     keyspace: &str,

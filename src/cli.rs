@@ -28,7 +28,7 @@ pub struct Config {
 
     /// Keyspace used to store migration metadata (default: `scylla_rs_migrate`).
     /// Override to isolate metadata for this project on a shared cluster.
-    /// Only ASCII letters, digits, and underscores are allowed.
+    /// Use 1 to 48 lowercase ASCII letters, digits and underscores, starting with a letter.
     #[arg(long, env = "SCYLLA_METADATA_KEYSPACE", default_value = METADATA_KEYSPACE)]
     pub metadata_keyspace: String,
 
@@ -220,8 +220,9 @@ pub struct BaselineReport {
 ///
 /// # Errors
 ///
-/// Returns `Err(PreviouslyFailedMigration)` if a migration is recorded as `FAILED`, or `Err`
-/// if any database operation fails.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name,
+/// `Err(PreviouslyFailedMigration)` if a migration is recorded as `FAILED`, or `Err` if any
+/// database operation fails.
 pub async fn baseline(
     session: &Session,
     keyspace: &str,
@@ -267,7 +268,8 @@ pub struct StatusReport {
 ///
 /// # Errors
 ///
-/// Returns `Err` if the query fails or rows cannot be deserialised.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, or `Err` if the query
+/// fails or rows cannot be deserialised.
 pub async fn status(
     session: &Session,
     keyspace: &str,
@@ -318,7 +320,8 @@ pub struct RevalidateAllReport {
 ///
 /// # Errors
 ///
-/// Returns `Err` if any database operation fails for an unexpected reason.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, or `Err` if any database
+/// operation fails for an unexpected reason.
 pub async fn revalidate_all(
     session: &Session,
     keyspace: &str,

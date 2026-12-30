@@ -89,7 +89,8 @@
 //! calling `down`, but `down` also returned an error. Because the database was left in an
 //! unknown partial state, the migration was recorded with `status = 'FAILED'` in the
 //! metadata table. Every subsequent run will return this error immediately rather than
-//! retrying a migration whose preconditions are unknown.
+//! retrying a migration whose preconditions are unknown. `baseline` returns it too when it
+//! reaches such a migration.
 //!
 //! **Response:** This requires manual intervention:
 //!
@@ -195,8 +196,7 @@
 //! The application keyspace does not exist.
 //!
 //! **Cause:** The library never creates the application keyspace, so its replication is
-//! always chosen deliberately. Keyspace names are case-sensitive: `MyKeyspace` only refers
-//! to a keyspace created with that exact quoted name.
+//! always chosen deliberately.
 //!
 //! **Response:** Create the keyspace with the replication your cluster needs, then run
 //! migrations again.

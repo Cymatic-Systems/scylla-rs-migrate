@@ -1,25 +1,28 @@
-//! # Discovery mode and incremental builds
+//! # Discovery mode and rebuilds
 //!
-//! This page describes a caching behavior that only affects **discovery mode**. If you
+//! This page describes a build behavior that only affects **discovery mode**. If you
 //! use explicit list mode (the default recommendation) you can skip this page.
 //!
 //! ## The problem
 //!
-//! Cargo's incremental compiler caches proc macro output keyed on the **source text of the
-//! file containing the macro invocation**. In discovery mode, `mod.rs` contains only:
+//! Cargo decides whether to recompile a crate by checking the files it read the last time
+//! it compiled it. In discovery mode, `mod.rs` contains only:
 //!
 //! ```rust,ignore
 //! scylla_rs_migrate::define_migrations!("src/migrations");
 //! ```
 //!
-//! That text never changes when you add a new `.rs` file to the directory. Cargo reuses the
-//! stale cached expansion and the new migration is silently absent from the binary. The
-//! migration run succeeds without error; the new migration simply does not exist as far as
-//! the binary is concerned.
+//! The macro reads the directory itself, so Cargo does not know about it. Adding a new `.rs`
+//! file to the directory changes none of the files Cargo checks, so Cargo considers the
+//! crate up to date, the macro does not run again, and the new migration is silently absent
+//! from the binary. The migration run succeeds without error; the new migration simply does
+//! not exist as far as the binary is concerned.
 //!
-//! **This does not affect CI or clean builds.** `cargo clean`, any build on a fresh
-//! checkout, and builds with `CARGO_INCREMENTAL=0` will always pick up the full list.
-//! The problem only appears in local development with incremental compilation active.
+//! **This does not affect clean builds.** `cargo clean`, a fresh checkout and a CI build
+//! without a cached target directory always pick up the full list. A build that recompiles
+//! the crate for another reason, such as an edit to one of its source files, does too.
+//! Setting `CARGO_INCREMENTAL=0` does not help: it changes how the crate is compiled, not
+//! whether Cargo recompiles it.
 //!
 //! ## Why explicit list mode avoids the problem
 //!
@@ -33,8 +36,8 @@
 //! ];
 //! ```
 //!
-//! Editing `mod.rs` changes its source text, which Cargo always treats as a cache miss.
-//! The macro re-expands with the full list. No `build.rs` or `touch` required.
+//! Editing `mod.rs` makes Cargo recompile the crate, so the macro runs again with the full
+//! list. No `build.rs` or `touch` required.
 //!
 //! The `scylla-rs-migrate add` command inserts new entries in sorted order automatically,
 //! so you do not need to edit `mod.rs` by hand.
@@ -43,8 +46,8 @@
 //!
 //! **1. `build.rs` (most automatic)**
 //!
-//! Add a `build.rs` at your crate root. Cargo will trigger a full rebuild whenever the
-//! directory contents change:
+//! Add a `build.rs` at your crate root. Cargo then recompiles the crate whenever anything in
+//! the directory changes:
 //!
 //! ```rust,no_run
 //! // build.rs
@@ -58,23 +61,19 @@
 //!
 //! **2. `touch src/migrations/mod.rs`**
 //!
-//! Manually touch `mod.rs` before building. Cargo sees a modification time change and
-//! recompiles the macro. No setup needed, but easy to forget.
+//! Touch the file containing the `define_migrations!` invocation (or any other source file
+//! of the crate) before building. Cargo sees the changed modification time and recompiles
+//! the crate. No setup needed, but easy to forget.
 //!
-//! **3. `CARGO_INCREMENTAL=0 cargo build`**
-//!
-//! Disables incremental compilation for that build. Slower, but guaranteed to pick up
-//! everything. Suitable as a one-off or in scripts.
-//!
-//! **4. `cargo clean`**
+//! **3. `cargo clean`**
 //!
 //! A full clean build always works. Too slow for routine development.
 //!
 //! ## Why the library cannot fix this automatically
 //!
 //! The proper fix from inside the proc macro is `proc_macro::tracked_path::path`, which
-//! registers a file or directory as a build dependency. Cargo then automatically
-//! invalidates the cached expansion when the directory changes. This API is behind the
+//! registers a file or directory as a build dependency. Cargo would then recompile the
+//! crate automatically when the directory changes. This API is behind the
 //! `track_path` nightly feature gate and is unavailable on stable Rust.
 //! Until it stabilises, one of the workarounds above is necessary for discovery mode.
 

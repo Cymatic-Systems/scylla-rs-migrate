@@ -134,8 +134,8 @@
 //! **Failed migrations are retried (when rollback succeeds):** If `down` cleaned up
 //! successfully, the migration is not recorded and the next `migrate` call will attempt
 //! it again from a clean state. Write `up` idempotently where possible
-//! (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, etc.) to
-//! make retries safe.
+//! (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, etc.) to make retries safe.
+//! Cassandra 4 and later also accept `ALTER TABLE ... ADD IF NOT EXISTS`; ScyllaDB does not.
 //!
 //! ## Metadata storage and replication
 //!
@@ -161,7 +161,7 @@
 //! | `migrations_metadata` | `ks, schema_version, schema_snapshot, locked_by, locked_by_host, locked_at` |
 //! | `library_version` | `singleton, scylla_rs_migrate_metadata_version` |
 //!
-//! `migrations` has one row per applied migration per managed keyspace. Its
+//! `migrations` has one row per recorded migration (applied or failed) per managed keyspace. Its
 //! `schema_snapshot` is the schema version right after that migration completed, useful
 //! for auditing what the schema looked like at each step. `migrations_metadata` has one
 //! row per managed keyspace, holding the lock and the expected schema: its version and the
