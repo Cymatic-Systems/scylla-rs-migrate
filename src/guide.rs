@@ -9,7 +9,7 @@
 //! | [`safety`] | Distributed lock, schema hash, automatic rollback, consistency |
 //! | [`migration_integrity`] | Checksums: what is detected, `ChecksumMismatch`, `revalidate` |
 //! | [`incremental_builds`] | Discovery mode: why new files need a rebuild and how to trigger it |
-//! | [`cli`] | CLI reference: `add`, `run`, `rollback`, `baseline`, `status`, `accept-schema`, `revalidate`, `revalidate-all` |
+//! | [`cli`] | The `scylla-rs-migrate` commands and the `cli` library module |
 //! | [`errors`] | Every `MigrationError` variant: cause and response |
 
 pub mod best_practices;

@@ -128,8 +128,8 @@
 //! }
 //! ```
 //!
-//! Reverse order matters: if `table_b` has a secondary index on `table_a`, dropping
-//! `table_a` first may fail.
+//! Reverse order matters: a table cannot be dropped while a materialized view still depends
+//! on it, and a user-defined type cannot be dropped while a table still uses it.
 //!
 //! **Failed migrations are retried (when rollback succeeds):** If `down` cleaned up
 //! successfully, the migration is not recorded and the next `migrate` call will attempt
@@ -153,20 +153,11 @@
 //! by the previous successful run. If you need to migrate to a custom metadata keyspace,
 //! insert the existing migration records manually into the new keyspace before switching.
 //!
-//! Three tables are used:
-//!
-//! | Table | Columns |
-//! |---|---|
-//! | `migrations` | `ks, name, checksum, status, applied_at, schema_snapshot` |
-//! | `migrations_metadata` | `ks, schema_version, schema_snapshot, locked_by, locked_by_host, locked_at` |
-//! | `library_version` | `singleton, scylla_rs_migrate_metadata_version` |
-//!
-//! `migrations` has one row per recorded migration (applied or failed) per managed keyspace. Its
-//! `schema_snapshot` is the schema version right after that migration completed, useful
-//! for auditing what the schema looked like at each step. `migrations_metadata` has one
-//! row per managed keyspace, holding the lock and the expected schema: its version and the
-//! snapshot used to describe differences.
-//! `library_version` has a single row that tracks the library's own internal metadata
+//! Three tables are used. `migrations` has one row per recorded migration (applied or
+//! failed) per managed keyspace, including the schema version right after that migration
+//! completed, useful for auditing what the schema looked like at each step.
+//! `migrations_metadata` has one row per managed keyspace, holding the lock and the expected
+//! schema: its version and the snapshot used to describe differences. `library_version` has a single row that tracks the library's own internal metadata
 //! schema version; it is managed automatically and should not be modified manually.
 //!
 //! **Replication:** The library never creates your application keyspace; create it, with

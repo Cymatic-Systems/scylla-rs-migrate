@@ -72,8 +72,8 @@
 //! - **Explicit list mode** (`define_migrations![...]`): the new module name is inserted in
 //!   lexicographic sort order. The existing list is preserved; only the new entry is added.
 //! - **Discovery mode** (`define_migrations!("...")`): the file is created but `mod.rs` is
-//!   not modified. A note is printed explaining that the file will be picked up on the next
-//!   clean build (or with a `build.rs`; see [`guide::incremental_builds`][super::incremental_builds]).
+//!   not modified. A note is printed explaining that the file is picked up the next time the
+//!   crate is recompiled (see [`guide::incremental_builds`][super::incremental_builds]).
 //! - **No `mod.rs`**: the file is created and nothing else happens.
 //! - **`mod.rs` exists but has no `define_migrations!` invocation**: the file is created
 //!   and `mod.rs` is left untouched.
@@ -87,8 +87,8 @@
 //! ```
 //!
 //! Invokes `cargo run --bin <bin> --` with the connection flags passed as the environment
-//! variables listed under [connection flags](#connection-flags). Requires a migration binary in your project (see
-//! [`guide::getting_started`][super::getting_started]).
+//! variables listed in the connection flags table above. Requires a migration binary in
+//! your project (see [`guide::getting_started`][super::getting_started]).
 //!
 //! **Example:**
 //!
@@ -167,7 +167,7 @@
 //! **Note:** `status` only shows migrations already recorded in the database. To see
 //! which migrations are compiled into the binary but not yet applied, call
 //! `migrations::pending_migrations()` from application code (see
-//! [`guide::cli`][super::cli#pending_migrations-query-without-running]).
+//! [`guide::getting_started`][super::getting_started]).
 //!
 //! ## `revalidate-all`: update checksums for all applied migrations
 //!
@@ -176,7 +176,8 @@
 //! ```
 //!
 //! Scans `--path` for migration files and calls `revalidate` on each one that is already
-//! recorded in the database. Migrations not yet applied are silently skipped.
+//! recorded in the database. Migrations not yet applied are silently skipped, and a
+//! migration recorded as `FAILED` stops the command with `PreviouslyFailedMigration`.
 //!
 //! Use this after a bulk cosmetic change to migration files (such as a repository-wide
 //! `rustfmt` pass or a comment cleanup) to bring all stored checksums up to date in one
@@ -221,6 +222,8 @@
 //!
 //! - `MigrationNotFound`: the named migration has never been applied to this keyspace.
 //!   `revalidate` will not create a record for a migration that was never run.
+//! - `PreviouslyFailedMigration`: the named migration is recorded as `FAILED`; see
+//!   [`guide::errors`][super::errors] for how to resolve it.
 //! - File not found: if `<path>/<name>.rs` does not exist, the command exits with code 1.
 //!
 //! ## `accept-schema`: keep a schema change made outside the migration system
@@ -246,7 +249,8 @@
 //!
 //! Migrations are rolled back in reverse order: the most recently applied migration is
 //! undone first. Each rollback runs the migration's `down` function and removes its record
-//! from the metadata table.
+//! from the metadata table. A migration recorded as `FAILED` counts as applied here: its
+//! `down` runs again and, if it succeeds, the record is removed.
 //!
 //! **Example:**
 //!
@@ -264,60 +268,36 @@
 //! binary knows how many migrations to roll back. It is not read by the CLI tool itself;
 //! there is no env var shorthand for `--count`.
 //!
-//! ## `pending_migrations`: query without running
-//!
-//! The [`define_migrations!`][crate::define_migrations] macro generates a
-//! `pending_migrations` function alongside `migrate_all`. It returns the tags compiled into
-//! the binary that have not yet been recorded in the database, without running anything:
-//!
-//! ```rust,no_run
-//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
-//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
-//! # async fn example(session: Session, keyspace: String) -> Result<(), MigrationError> {
-//! let pending = migrations::pending_migrations(&session, &keyspace, METADATA_KEYSPACE).await?;
-//! if pending.is_empty() {
-//!     println!("Nothing to migrate.");
-//! } else {
-//!     println!("Pending: {:?}", pending);
-//! }
-//! # Ok(())
-//! # }
-//! # fn main() {}
-//! ```
-//!
-//! This is useful in CI/CD pipelines for pre-deploy checks: verify what will run before
-//! committing to a deployment, or block a deploy if unexpected migrations are pending.
-//!
 //! ## Library API (`cli` module)
 //!
 //! The [`scylla_rs_migrate::cli`][crate::cli] module exposes the building blocks of the CLI
 //! tool as library functions, so you can call them from application code or tooling without
-//! spawning a subprocess. The remaining commands map to top-level functions:
-//! `revalidate` to [`revalidate_migration`][crate::revalidate_migration] and `accept-schema`
-//! to [`accept_current_schema`][crate::accept_current_schema].
+//! spawning a subprocess. A few commands map to top-level functions instead: `revalidate`
+//! to [`revalidate_migration`][crate::revalidate_migration], `accept-schema` to
+//! [`accept_current_schema`][crate::accept_current_schema], and `baseline --overwrite-failed`
+//! to [`baseline_failed_migration`][crate::baseline_failed_migration] for each migration.
 //!
 //! ### `Config` and `connect`: connection setup
 //!
-//! [`Config`][crate::cli::Config] holds the connection parameters. Build one manually or
-//! derive it from environment variables via its [`clap::Args`] implementation, then call
-//! [`cli::connect`][crate::cli::connect] to open a session:
+//! [`Config`][crate::cli::Config] holds the connection parameters. It implements
+//! [`clap::Args`], so it reads the same flags and environment variables as the CLI tool
+//! when flattened into your own parser. Pass it to [`cli::connect`][crate::cli::connect] to
+//! open a session:
 //!
 //! ```rust,no_run
-//! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
-//! # mod migrations { scylla_rs_migrate::define_migrations!("tests/fixture_migrations"); }
+//! # use scylla_rs_migrate::MigrationError;
 //! # #[cfg(feature = "cli")]
-//! # async fn example(config: scylla_rs_migrate::cli::Config, session: Session) -> Result<(), MigrationError> {
-//! use scylla_rs_migrate::cli::{Config, connect};
+//! # async fn example() -> Result<(), MigrationError> {
+//! use clap::Parser;
+//! use scylla_rs_migrate::cli::{connect, Config};
 //!
-//! let config = Config {
-//!     uri: std::env::var("SCYLLA_URI").unwrap_or_else(|_| "localhost:9042".into()),
-//!     keyspace: std::env::var("SCYLLA_KEYSPACE").expect("SCYLLA_KEYSPACE required"),
-//!     user: std::env::var("SCYLLA_USER").ok(),
-//!     password: std::env::var("SCYLLA_PASSWORD").ok(),
-//!     lock_timeout_secs: 300,
-//!     metadata_keyspace: scylla_rs_migrate::METADATA_KEYSPACE.to_owned(),
-//!     metadata_consistency: scylla_rs_migrate::MetadataConsistency::Quorum,
-//! };
+//! #[derive(Parser)]
+//! struct Args {
+//!     #[command(flatten)]
+//!     config: Config,
+//! }
+//!
+//! let config = Args::parse().config;
 //! let session = connect(&config).await?;
 //! # Ok(())
 //! # }
@@ -347,8 +327,8 @@
 //!
 //! ### `cli::run`: apply all pending migrations
 //!
-//! Acquires the distributed lock, runs `migrate_all`, updates the schema hash, and releases
-//! the lock. Pass the generated `migrate_all` function from your migrations module:
+//! Connects and runs [`migrate`][crate::migrate], with the same lock and schema guarantees.
+//! Pass the generated `migrate_all` function from your migrations module:
 //!
 //! ```rust,no_run
 //! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
@@ -378,8 +358,8 @@
 //!
 //! ### `cli::rollback`: roll back the last N applied migrations
 //!
-//! Acquires the lock, calls `migrate_down` in reverse order, updates the schema hash, and
-//! releases the lock. Pass the generated `migrate_down`:
+//! Connects and runs [`rollback`][crate::rollback], most recent migration first. Pass the
+//! generated `migrate_down`:
 //!
 //! ```rust,no_run
 //! # use scylla_rs_migrate::{MigrationError, Session, METADATA_KEYSPACE};
@@ -436,7 +416,8 @@
 //!
 //! ### `cli::revalidate_all`: update checksums for all applied migrations
 //!
-//! Takes a slice of `(tag, source)` pairs. Migrations not yet applied are silently skipped:
+//! Takes a slice of `(tag, source)` pairs. Migrations not yet applied are silently skipped,
+//! and a migration recorded as `FAILED` returns `PreviouslyFailedMigration`:
 //!
 //! ```rust,ignore
 //! let migrations = &[

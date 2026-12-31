@@ -410,8 +410,9 @@ pub async fn accept_current_schema(
 /// # Errors
 ///
 /// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, `Err(MigrationNotFound)`
-/// if the migration has not been applied, or any database error encountered while reading or
-/// writing the metadata table.
+/// if the migration has not been recorded, `Err(PreviouslyFailedMigration)` if it is
+/// recorded as `FAILED`, or any database error encountered while reading or writing the
+/// metadata table.
 pub async fn revalidate_migration(
     session: &Session,
     keyspace: &str,
@@ -420,9 +421,12 @@ pub async fn revalidate_migration(
     source: &str,
 ) -> Result<(), MigrationError> {
     validate_keyspaces(keyspace, metadata_keyspace)?;
-    let state = metadata::common::fetch_migration_state(session, keyspace, metadata_keyspace, tag).await?;
-    if state.is_none() {
-        return Err(MigrationError::MigrationNotFound(tag.to_owned()));
+    match metadata::common::fetch_migration_state(session, keyspace, metadata_keyspace, tag).await? {
+        None => return Err(MigrationError::MigrationNotFound(tag.to_owned())),
+        Some(metadata::common::MigrationRecord::Failed) => {
+            return Err(MigrationError::PreviouslyFailedMigration(tag.to_owned()))
+        }
+        Some(metadata::common::MigrationRecord::Applied { .. }) => {}
     }
     let checksum = compute_checksum(source);
     metadata::common::update_migration_checksum(session, keyspace, metadata_keyspace, tag, &checksum).await

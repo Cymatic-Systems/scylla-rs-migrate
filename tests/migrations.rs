@@ -391,6 +391,26 @@ async fn revalidate_migration_errors_when_migration_not_found_expect_not_found(
 
 #[rstest]
 #[tokio::test]
+async fn revalidate_migration_failed_migration_expect_previously_failed_migration(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    let _ = run_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", up_fail, down_fail, "source_mig_fail").await;
+
+    // When
+    let result = revalidate_migration(&session, &ks, METADATA_KEYSPACE, "mig_fail", "source_v2").await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::PreviouslyFailedMigration(_))),
+        "expected PreviouslyFailedMigration, got {:?}",
+        result
+    );
+}
+
+#[rstest]
+#[tokio::test]
 async fn baseline_migration_records_migration_without_running_up_expect_ok(
     #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
 ) {

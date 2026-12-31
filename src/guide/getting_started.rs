@@ -66,8 +66,8 @@
 //!
 //! Files should be named `v{YYYYMMDDHHMMSS}_{description}.rs`, with the timestamp in UTC.
 //! The `v` prefix makes the name a valid Rust identifier without transformation. The
-//! timestamp ensures alphabetical order matches chronological order. The `scylla-rs-migrate add` command generates names
-//! in this format automatically.
+//! timestamp ensures alphabetical order matches chronological order. The
+//! `scylla-rs-migrate add` command generates names in this format automatically.
 //!
 //! ## 3. Register migrations
 //!
@@ -81,17 +81,9 @@
 //! ];
 //! ```
 //!
-//! This macro generates `mod` declarations for each entry and several `pub async fn` helpers:
-//!
-//! | Generated function | What it does |
-//! |---|---|
-//! | `migrate_all(session, ks, metadata_ks)` | Run all pending migrations |
-//! | `migrate_up(session, ks, metadata_ks, n)` | Run at most N pending migrations |
-//! | `migrate_down(session, ks, metadata_ks, n)` | Roll back the last N applied migrations |
-//! | `pending_migrations(session, ks, metadata_ks)` | List pending tags without running |
-//!
-//! See [`guide::define_migrations`][super::define_migrations] for details on explicit list
-//! vs discovery mode.
+//! This macro declares a module for each entry and generates the functions that run them,
+//! such as `migrate_all`. See [`guide::define_migrations`][super::define_migrations] for the
+//! generated functions and for discovery mode, which scans a directory instead.
 //!
 //! ## 4. Run at application startup
 //!
@@ -199,6 +191,10 @@
 //!
 //! [`cli::dispatch`][crate::cli::dispatch] applies all pending migrations, the next N, or
 //! rolls back the last N, depending on what the CLI tool asked for.
+//!
+//! The binary uses discovery mode on the same directory, so it only sees a new migration
+//! file once the binary is recompiled; see
+//! [`guide::incremental_builds`][super::incremental_builds].
 //!
 //! Run it via the CLI tool:
 //!

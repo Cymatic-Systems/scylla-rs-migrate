@@ -320,8 +320,9 @@ pub struct RevalidateAllReport {
 ///
 /// # Errors
 ///
-/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name, or `Err` if any database
-/// operation fails for an unexpected reason.
+/// Returns `Err(InvalidKeyspaceName)` for an invalid keyspace name,
+/// `Err(PreviouslyFailedMigration)` if a migration is recorded as `FAILED`, or `Err` if any
+/// database operation fails for an unexpected reason.
 pub async fn revalidate_all(
     session: &Session,
     keyspace: &str,

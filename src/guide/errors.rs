@@ -89,17 +89,18 @@
 //! calling `down`, but `down` also returned an error. Because the database was left in an
 //! unknown partial state, the migration was recorded with `status = 'FAILED'` in the
 //! metadata table. Every subsequent run will return this error immediately rather than
-//! retrying a migration whose preconditions are unknown. `baseline` returns it too when it
-//! reaches such a migration.
+//! retrying a migration whose preconditions are unknown. `baseline`, `revalidate` and
+//! `revalidate-all` return it too when they reach such a migration.
 //!
 //! **Response:** This requires manual intervention:
 //!
 //! 1. Inspect the database and determine what `up` did before it failed: which tables,
 //!    columns, or rows were created or modified.
 //! 2. Manually undo those changes to restore the database to its pre-migration state.
-//! 3. Delete the `FAILED` row from the metadata table:
+//! 3. Delete the `FAILED` row from the `migrations` table of the metadata keyspace
+//!    (`scylla_rs_migrate` unless you chose another name):
 //!    ```cql
-//!    DELETE FROM scylla_rs_migrate.migrations
+//!    DELETE FROM <metadata_keyspace>.migrations
 //!    WHERE ks = 'my_keyspace' AND name = 'v20241120153000_create_users';
 //!    ```
 //! 4. Fix the `up` and `down` functions so they are robust against partial execution, then
@@ -138,7 +139,7 @@
 //!   the filename is a rename.
 //! - **Deleted:** if the migration has been applied to production databases, it cannot
 //!   simply be removed. Write a new migration that undoes the original one, or manually
-//!   remove the row from `scylla_rs_migrate.migrations` if you are certain the schema
+//!   remove the row from the `migrations` table of the metadata keyspace if you are certain the schema
 //!   change has been reverted by other means.
 //!
 //! ## `OutOfOrder { tag, applied_after }`
@@ -161,7 +162,7 @@
 //! A revalidation was attempted for a migration that has never been applied.
 //!
 //! **Cause:** `scylla-rs-migrate revalidate <name>` was called but `name` has no row in
-//! `scylla_rs_migrate.migrations` for the given keyspace.
+//! the metadata keyspace for the given keyspace.
 //!
 //! **Response:** Verify the migration name and keyspace are correct. Revalidation cannot
 //! create new migration records.
@@ -183,7 +184,7 @@
 //!
 //! **Cause:** This most commonly comes from the library's own internal metadata queries
 //! (which use prepared statements internally). Common causes: connectivity issues,
-//! permissions preventing access to the `scylla_rs_migrate` keyspace, or the metadata
+//! permissions preventing access to the metadata keyspace, or the metadata
 //! tables being in an unexpected state.
 //!
 //! If you are calling `session.prepare()` directly inside your own `up`/`down` functions,

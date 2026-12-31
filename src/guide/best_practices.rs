@@ -60,8 +60,8 @@
 //! }
 //! ```
 //!
-//! Reverse order matters: if `table_b` has a secondary index on `table_a`, dropping
-//! `table_a` first may fail.
+//! Reverse order matters: a table cannot be dropped while a materialized view still depends
+//! on it, and a user-defined type cannot be dropped while a table still uses it.
 //!
 //! ## Write `up` idempotently where possible
 //!

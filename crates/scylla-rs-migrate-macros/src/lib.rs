@@ -9,8 +9,8 @@ mod discovery;
 
 use discovery::discover_modules;
 
-/// Declares the migration modules and generates the `migrate_all`, `migrate_up`,
-/// `migrate_down` and `pending_migrations` functions that run them.
+/// Declares the migration modules and generates the functions that run them, such as
+/// `migrate_all`.
 ///
 /// Two modes:
 ///
@@ -204,6 +204,9 @@ fn generate_code_explicit(module_names: &[String]) -> TokenStream {
 
 /// Generates the `migrate_up(session, keyspace, metadata_keyspace, count)` function.
 ///
+/// Recorded migrations go through `run_migration` too, so a `FAILED` record or a checksum
+/// mismatch stops the run before any pending migration runs, as in `migrate_all`.
+///
 /// Each entry is `(file, module_name)`, where `file` is the path passed to `include_str!`:
 /// absolute in discovery mode, `"{module_name}.rs"` (relative to the invoking file) in
 /// explicit mode.
@@ -230,14 +233,13 @@ fn generate_migrate_up(entries: &[(String, String)]) -> String {
     code.push_str(&format!(
         "let all_tags: &[&str] = &[{tags_expr}];\n\
          ::scylla_rs_migrate::check_missing_migrations(session, keyspace, metadata_keyspace, all_tags).await?;\n\
-         let pending: ::std::collections::HashSet<&'static str> = \
-         ::scylla_rs_migrate::get_pending_migrations(session, keyspace, metadata_keyspace, all_tags)\
-         .await?.into_iter().take(count).collect();\n"
+         let pending = ::scylla_rs_migrate::get_pending_migrations(session, keyspace, metadata_keyspace, all_tags).await?;\n\
+         let to_run: ::std::collections::HashSet<&'static str> = pending.iter().copied().take(count).collect();\n"
     ));
 
     for (file, module_name) in entries {
         code.push_str(&format!(
-            "if pending.contains(\"{module_name}\") {{ \
+            "if to_run.contains(\"{module_name}\") || !pending.contains(&\"{module_name}\") {{ \
             ::scylla_rs_migrate::run_migration(session, keyspace, metadata_keyspace, \"{module_name}\", \
             {module_name}::up, {module_name}::down, include_str!({file:?})).await?; }}\n"
         ));

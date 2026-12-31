@@ -214,7 +214,7 @@ pub async fn down(_session: &Session) -> Result<(), MigrationError> {
             println!("Updated {} (added {module_name})", mod_rs_path.display());
         }
         ModRsAction::PrintDiscoveryNote => println!(
-            "Note: {} uses discovery mode; {stem}.rs will be picked up on the next clean build",
+            "Note: {} uses discovery mode; {stem}.rs is picked up the next time the crate is recompiled",
             mod_rs_path.display()
         ),
         ModRsAction::Nothing => {}

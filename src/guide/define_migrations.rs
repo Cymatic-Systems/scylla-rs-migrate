@@ -2,7 +2,7 @@
 //!
 //! [`define_migrations!`][crate::define_migrations] is a proc macro placed in
 //! `migrations/mod.rs`. It generates a `mod <name>;` declaration for every migration
-//! and four public async functions:
+//! and these public async functions:
 //!
 //! | Generated function | What it does |
 //! |---|---|
@@ -29,7 +29,8 @@
 //! you rarely need to edit this file by hand.
 //!
 //! **Why this mode is preferred:** adding a migration modifies `mod.rs`, which Cargo treats
-//! as a source change and recompiles the macro. Discovery mode does not have this property;
+//! as a source change, so it recompiles the crate and the macro runs again. Discovery mode
+//! does not have this property;
 //! see [`guide::incremental_builds`][super::incremental_builds].
 //!
 //! ## Discovery mode
@@ -40,8 +41,9 @@
 //!
 //! The macro scans the given directory at compile time (relative to `CARGO_MANIFEST_DIR`)
 //! and discovers all `.rs` files, excluding `mod.rs`, `lib.rs`, and `main.rs`. Migrations
-//! run in the order of their module names (see the naming rules below). The generated module and `include_str!` paths point at
-//! that directory, so the macro can be invoked from any file.
+//! run in the order of their module names (see the naming rules below). The generated
+//! module and `include_str!` paths point at that directory, so the macro can be invoked
+//! from any file.
 //!
 //! No registration step is needed: drop a file in the directory, and it will be included
 //! the next time the crate is compiled. Cargo does not recompile the crate just because a
@@ -54,43 +56,14 @@
 //!
 //! ## What the macro generates
 //!
-//! For a list `[v20241120153000_create_users, v20241120153100_add_email]`, the generated code
-//! is roughly:
-//!
-//! ```rust,ignore
-//! mod v20241120153000_create_users;
-//! mod v20241120153100_add_email;
-//!
-//! pub async fn migrate_all(
-//!     session: &scylla_rs_migrate::Session,
-//!     keyspace: &str,
-//!     metadata_keyspace: &str,
-//! ) -> Result<(), scylla_rs_migrate::MigrationError> {
-//!     scylla_rs_migrate::check_missing_migrations(
-//!         session, keyspace, metadata_keyspace,
-//!         &["v20241120153000_create_users", "v20241120153100_add_email"],
-//!     ).await?;
-//!     scylla_rs_migrate::run_migration(
-//!         session, keyspace, metadata_keyspace,
-//!         "v20241120153000_create_users",
-//!         v20241120153000_create_users::up,
-//!         v20241120153000_create_users::down,
-//!         include_str!("v20241120153000_create_users.rs"),
-//!     ).await?;
-//!     scylla_rs_migrate::run_migration(
-//!         session, keyspace, metadata_keyspace,
-//!         "v20241120153100_add_email",
-//!         v20241120153100_add_email::up,
-//!         v20241120153100_add_email::down,
-//!         include_str!("v20241120153100_add_email.rs"),
-//!     ).await?;
-//!     Ok(())
-//! }
-//! ```
-//!
-//! The `include_str!` embeds each migration's source at compile time. This is used to
-//! compute the checksum stored in the metadata table on first apply and verified on
-//! every subsequent run. See [`guide::migration_integrity`][super::migration_integrity].
+//! `migrate_all` and `migrate_up` first check that every migration recorded in the database
+//! is still compiled in (returning [`MissingMigration`][crate::MigrationError::MissingMigration]
+//! otherwise), then pass the migrations in order to [`run_migration`][crate::run_migration],
+//! which runs pending ones and stops on a `FAILED` record or a changed checksum.
+//! `migrate_up` stops after `n` pending migrations have run.
+//! `migrate_down` rolls migrations back with [`rollback_migration`][crate::rollback_migration].
+//! Each migration's source is embedded with `include_str!`, so its checksum can be stored
+//! on first apply and verified on later runs. See [`guide::migration_integrity`][super::migration_integrity].
 //!
 //! ## File naming and identifier rules
 //!

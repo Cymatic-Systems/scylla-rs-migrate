@@ -4,7 +4,7 @@ A library for performing schema migrations in ScyllaDB and Apache Cassandra usin
 
 This library allows you to perform complex operations during migrations using Rust code you would otherwise be unable to with just CQL scripts alone due to its several limitations in comparison to SQL: data backfills, conditional logic, multistep transformations, and anything else a Rust async function can do.
 
-The Metadata used by this library is stored in a dedicated keyspace, so it never affects your application keyspace. Schema changes are protected by a distributed CAS lock and verified with SHA-256 schema hash after every run (note: comments and whitespace are **ignored** during migration script hash calculation).
+The Metadata used by this library is stored in a dedicated keyspace, so it never affects your application keyspace. Schema changes are protected by a distributed CAS lock and verified with SHA-256 schema hash before every run (note: comments and whitespace are **ignored** during migration script hash calculation).
 
 ## Installation
 
@@ -55,7 +55,7 @@ scylla_rs_migrate::define_migrations![
 
 #### 2.2 Using file discovery mode
 
-Removes the need to specify the file list entirely, but due to incremental build caching from the Rust compiler some setup is needed to avoid this problem. See below.
+Removes the need to specify the file list entirely, but since Cargo doesn't rebuild the crate when a new file is added to the directory, some setup is needed to avoid this problem. See below.
 
 ```rust
 // src/migrations/mod.rs
@@ -64,11 +64,10 @@ scylla_rs_migrate::define_migrations!("src/migrations");
 <details>
 <summary>Fixing new migration not picked up after `cargo build`</summary>
 
-Cargo's incremental compiler caches the output of proc macro, keyed on the source text of `mod.rs`. Since that file never changes when you add a migration file, Cargo reuses the stale expansion and silently omits the new migration from the binary, which results in new migration files being ignored.
+Cargo only rebuilds the crate when one of its source files changes, and a new file in the migrations directory is not one of them. Since `mod.rs` never changes when you add a migration file, Cargo considers the crate to be up to date and silently omits the new migration from the binary, which results in new migration files being ignored.
 
 There are multiple ways to get around this problem:
 - Run `touch src/migrations/mod.rs` before building each time. No setup required, but easy to forget.
-- Set `CARGO_INCREMENTAL=0` before `cargo build`, this disables incremental compilation on the build.
 - Run `cargo clean`, followed by a full rebuild.
 - Add `build.rs` at your crate root for automatic invalidation on any directory change:
 
@@ -183,7 +182,7 @@ struct Args {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    // does "run", "partial_run" or "rollback" depending on what params were passed to the CLI
+    // does "run", "run_partial" or "rollback" depending on what params were passed to the CLI
     dispatch(args.config, migrations::migrate_all, migrations::migrate_up, migrations::migrate_down)
         .await
         .expect("migration failed");

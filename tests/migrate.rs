@@ -309,6 +309,59 @@ async fn migrate_partial_with_count_exceeding_pending_applies_all_expect_ok(
     assert_eq!(done.len(), 3, "all pending migrations should be applied when count > pending");
 }
 
+#[rstest]
+#[tokio::test]
+async fn migrate_partial_after_failed_migration_expect_previously_failed_migration(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    let _ = run_migration(&session, &ks, METADATA_KEYSPACE, "v001_alpha", up_fails, up_fails, "fn v001() {}").await;
+
+    // When
+    let result = migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_up).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::PreviouslyFailedMigration(ref tag)) if tag == "v001_alpha"),
+        "expected PreviouslyFailedMigration, got {:?}",
+        result
+    );
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(!done.contains("v002_beta"), "v002 must not run after a failed migration");
+}
+
+#[rstest]
+#[tokio::test]
+async fn migrate_partial_after_edited_applied_migration_expect_checksum_mismatch(
+    #[values(Backend::ScyllaDB, Backend::Cassandra)] backend: Backend,
+) {
+    // Given
+    let (session, ks) = prepared_session_for(backend).await;
+    migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_up)
+        .await
+        .expect("first partial migrate failed");
+    metadata::common::update_migration_checksum(&session, &ks, METADATA_KEYSPACE, "v001_alpha", "edited")
+        .await
+        .expect("checksum update failed");
+
+    // When
+    let result = migrate_partial(&session, &ks, 30, METADATA_KEYSPACE, 1, fixture_migrations_many::migrate_up).await;
+
+    // Then
+    assert!(
+        matches!(result, Err(MigrationError::ChecksumMismatch(ref tag)) if tag == "v001_alpha"),
+        "expected ChecksumMismatch, got {:?}",
+        result
+    );
+    let done = metadata::common::get_executed_migrations(&session, &ks, METADATA_KEYSPACE)
+        .await
+        .expect("failed to fetch executed migrations");
+    assert!(!done.contains("v002_beta"), "v002 must not run after a checksum mismatch");
+}
+
 // Partial rollback
 
 #[rstest]
